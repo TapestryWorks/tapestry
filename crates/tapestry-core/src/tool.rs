@@ -9,6 +9,13 @@ use tapestry_protocol::{ToolCall, ToolResult, ToolSpec};
 pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
     fn spec(&self) -> ToolSpec;
+
+    /// Whether the registry should add Tapestry's call-description argument.
+    /// Return false when the tool's input schema must be passed through intact.
+    fn requires_call_description(&self) -> bool {
+        true
+    }
+
     /// Always returns a result; failures must not be surfaced as errors.
     /// Build it with `ToolResult::completed/failed(call, ..)`; the agent loop
     /// overwrites `call_id` and `tool_name` with those of `call`.
@@ -35,15 +42,18 @@ impl ToolRegistry {
     }
 
     /// Specs of all registered tools, sorted by name for deterministic requests.
-    /// Each schema is extended with a required `description` argument that
-    /// states why the model is calling the tool.
+    /// By default, schemas are extended with a required `description`
+    /// argument that states why the model is calling the tool. Tools can opt
+    /// out to preserve their declared schema.
     pub fn specs(&self) -> Vec<ToolSpec> {
         let mut specs: Vec<ToolSpec> = self
             .tools
             .values()
             .map(|tool| {
                 let mut spec = tool.spec();
-                require_call_description(&mut spec.parameters);
+                if tool.requires_call_description() {
+                    require_call_description(&mut spec.parameters);
+                }
                 spec
             })
             .collect();
