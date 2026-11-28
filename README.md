@@ -91,6 +91,50 @@ from that project's directory. Each run prints tool calls
 assistant's final text to stdout. Failures produce a nonzero exit status and a
 diagnostic on stderr.
 
+### Register MCP tools in Core
+
+Register each MCP server on a `ToolRegistry` before sharing the registry with
+`TapestryThread::spawn` or `AgentLoop`. Use a distinct name for each server.
+
+```rust
+use tapestry_core::{CoreError, McpServerConfig, McpTransport, ToolRegistry};
+use tokio::process::Command;
+
+async fn setup_tools() -> Result<ToolRegistry, CoreError> {
+    let mut tools = ToolRegistry::new();
+
+    tools.register_mcp_server(McpServerConfig::new(
+        "local",
+        McpTransport::Stdio(Command::new("my-mcp-server")),
+    )).await?;
+
+    tools.register_mcp_server(McpServerConfig::new(
+        "remote",
+        McpTransport::StreamableHttp {
+            url: "https://example.com/mcp".into(),
+            bearer_token: std::env::var("MCP_BEARER_TOKEN").ok(),
+        },
+    )).await?;
+
+    Ok(tools)
+}
+```
+
+Discovery follows pagination and returns the sorted registry names. For example,
+a tool named `math.echo` on server `remote` appears as
+`mcp__remote__math_echo`. Names use ASCII letters, digits, hyphens and underscores,
+are limited to 64 characters, and are checked for collisions before registration.
+Core preserves each server's input schema and sends the original tool name to
+the server. Plain-text results use the existing tool output string. Structured
+or non-text results are serialized as JSON in that same field.
+
+Core probes with `server/discover` and falls back to `initialize` for older
+servers. Set `McpServerConfig::lifecycle` to select either handshake explicitly.
+The default deadline is 30 seconds for initialization and discovery together
+and 30 seconds per tool call. Set `McpServerConfig::timeout` to change both.
+Tool discovery occurs during registration, and the tools share the connection
+until their last handle is dropped. Configure MCP servers through this Core API.
+
 ### Multi-provider models (genai)
 
 `tapestry-core` includes a unified genai adapter for OpenAI, Anthropic, Gemini,

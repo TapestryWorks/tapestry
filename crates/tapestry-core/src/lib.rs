@@ -9,6 +9,7 @@ pub mod config;
 pub mod context;
 pub mod error;
 pub mod formatter;
+pub mod mcp;
 pub mod middleware;
 pub mod model;
 pub mod projection;
@@ -32,6 +33,7 @@ pub use formatter::prompt::{
 };
 pub use formatter::Formatter;
 pub use formatter::OpenAiFormatter;
+pub use mcp::{McpLifecycle, McpServerConfig, McpTransport};
 pub use middleware::{HookCtx, Middleware, ToolDecision};
 pub use model::{
     ChatModel, MockChatModel, MockModelClient, MockResponseModel, ModelClient, ModelStream,

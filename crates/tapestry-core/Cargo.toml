@@ -32,6 +32,9 @@ uuid = { workspace = true }
 tapestry-protocol = { workspace = true }
 genai = { workspace = true }
 futures-util = { workspace = true }
+rmcp = { workspace = true }
+url = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
