@@ -134,6 +134,10 @@ The default deadline is 30 seconds for initialization and discovery together
 and 30 seconds per tool call. Set `McpServerConfig::timeout` to change both.
 Tool discovery occurs during registration, and the tools share the connection
 until their last handle is dropped. Configure MCP servers through this Core API.
+Bearer authentication requires HTTPS. For legacy Streamable HTTP servers, Core
+reinitializes expired sessions. Requests rejected with a session-expired HTTP
+404 can be retried once. Calls whose response streams were interrupted fail
+without being replayed.
 
 ### Multi-provider models (genai)
 

@@ -23,7 +23,7 @@ use crate::{CoreError, Tool, ToolRegistry};
 pub enum McpTransport {
     /// Launch a local executable and communicate over stdin and stdout.
     Stdio(Command),
-    /// Connect to an HTTP(S) MCP endpoint, with optional bearer authentication.
+    /// Connect to an HTTP(S) MCP endpoint. Bearer authentication requires HTTPS.
     StreamableHttp {
         url: String,
         bearer_token: Option<String>,
@@ -163,12 +163,20 @@ async fn connect_and_list(
             }
 
             let mut config = StreamableHttpClientTransportConfig::with_uri(url.as_str())
-                .reinit_on_expired_session(false);
+                .reinit_on_expired_session(true);
+            let mut client = reqwest::Client::builder();
             if let Some(token) = bearer_token {
+                if url.scheme() != "https" {
+                    return Err("MCP bearer authentication requires HTTPS".into());
+                }
                 config = config.auth_header(token);
+                client = client.https_only(true);
             }
+            let client = client
+                .build()
+                .map_err(|error| format!("failed to build HTTP client: {error}"))?;
             ().serve_with_lifecycle(
-                StreamableHttpClientTransport::from_config(config),
+                StreamableHttpClientTransport::with_client(client, config),
                 lifecycle,
             )
             .await
@@ -271,15 +279,181 @@ fn tool_result(call: &ToolCall, result: CallToolResult) -> ToolResult {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use serde_json::json;
     use tapestry_protocol::{Command as AgentCommand, EventMsg, ThreadSettings, ToolCallStatus};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
 
     use super::*;
     #[cfg(unix)]
     use crate::EchoTool;
     use crate::{MockModelClient, TapestryThread};
+
+    async fn read_http_request(socket: &mut TcpStream) -> (String, HashMap<String, String>, Value) {
+        let mut socket = BufReader::new(socket);
+        let mut line = String::new();
+        socket.read_line(&mut line).await.unwrap();
+        let request_line = line.trim_end().to_owned();
+        let mut headers = HashMap::new();
+        loop {
+            line.clear();
+            assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            let (name, value) = line.split_once(':').unwrap();
+            headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+        }
+        let length = headers
+            .get("content-length")
+            .map_or(0, |length| length.parse().unwrap());
+        let mut body = vec![0; length];
+        socket.read_exact(&mut body).await.unwrap();
+        let body = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap()
+        };
+        (request_line, headers, body)
+    }
+
+    async fn respond_http(
+        socket: &mut TcpStream,
+        status: &str,
+        session: Option<&str>,
+        body: Option<Value>,
+    ) {
+        let session_header =
+            session.map_or_else(String::new, |id| format!("Mcp-Session-Id: {id}\r\n"));
+        let body = body.map_or_else(String::new, |body| body.to_string());
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{session_header}Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bearer_authentication_rejects_http_before_connecting() {
+        let mut registry = ToolRegistry::new();
+        let error = registry
+            .register_mcp_server(McpServerConfig::new(
+                "remote",
+                McpTransport::StreamableHttp {
+                    url: "http://127.0.0.1:1/mcp".into(),
+                    bearer_token: Some("test-token".into()),
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("MCP bearer authentication requires HTTPS"));
+        assert!(registry.specs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn http_tools_recover_after_a_legacy_session_expires() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut posts = [
+                ("initialize", None),
+                ("notifications/initialized", Some("first")),
+                ("tools/list", Some("first")),
+                ("tools/call", Some("first")),
+                ("initialize", None),
+                ("notifications/initialized", Some("second")),
+                ("tools/call", Some("second")),
+                ("tools/call", Some("second")),
+            ]
+            .into_iter()
+            .enumerate()
+            .peekable();
+            while posts.peek().is_some() {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (request_line, headers, request) = read_http_request(&mut socket).await;
+                match request_line.as_str() {
+                    "GET /mcp HTTP/1.1" => {
+                        respond_http(&mut socket, "405 Method Not Allowed", None, None).await;
+                        continue;
+                    }
+                    "DELETE /mcp HTTP/1.1" => {
+                        respond_http(&mut socket, "204 No Content", None, None).await;
+                        continue;
+                    }
+                    "POST /mcp HTTP/1.1" => {}
+                    _ => panic!("Unexpected HTTP request: {request_line}"),
+                }
+                let (index, (method, session)) = posts.next().unwrap();
+                assert_eq!(request["method"], method);
+                assert_eq!(headers.get("mcp-session-id").map(String::as_str), session);
+                let (result, session_header) = match method {
+                    "initialize" => (
+                        json!({
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "fixture", "version": "1"},
+                        }),
+                        Some(if index == 0 { "first" } else { "second" }),
+                    ),
+                    "notifications/initialized" => {
+                        respond_http(&mut socket, "202 Accepted", None, None).await;
+                        continue;
+                    }
+                    "tools/list" => (
+                        json!({"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}),
+                        None,
+                    ),
+                    "tools/call" if session == Some("first") => {
+                        respond_http(&mut socket, "404 Not Found", None, None).await;
+                        continue;
+                    }
+                    "tools/call" => {
+                        assert_eq!(request["params"]["name"], "echo");
+                        let input = &request["params"]["arguments"]["input"];
+                        assert_eq!(input, if index == 6 { "retry" } else { "next" });
+                        (json!({"content": [{"type": "text", "text": input}]}), None)
+                    }
+                    _ => unreachable!(),
+                };
+                let body = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+                respond_http(&mut socket, "200 OK", session_header, Some(body)).await;
+            }
+        });
+
+        let mut registry = ToolRegistry::new();
+        registry
+            .register_mcp_server(McpServerConfig {
+                lifecycle: McpLifecycle::Initialize,
+                timeout: Duration::from_secs(5),
+                ..McpServerConfig::new(
+                    "remote",
+                    McpTransport::StreamableHttp {
+                        url,
+                        bearer_token: None,
+                    },
+                )
+            })
+            .await
+            .unwrap();
+        let name = "mcp__remote__echo";
+        let tool = registry.get(name).unwrap();
+        for input in ["retry", "next"] {
+            let call = ToolCall::new(input.into(), name, json!({"input": input}));
+            let result = tool.execute(&call).await;
+            assert_eq!(
+                result.status,
+                ToolCallStatus::Completed,
+                "{}",
+                result.output
+            );
+            assert_eq!(result.output, input);
+        }
+        server.await.unwrap();
+    }
 
     #[tokio::test]
     async fn http_tools_are_discovered_and_executed_in_an_agent_turn() {
@@ -287,33 +461,10 @@ mod tests {
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             for _ in 0..5 {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut socket = BufReader::new(socket);
-                let mut line = String::new();
-                socket.read_line(&mut line).await.unwrap();
-                assert_eq!(line.trim_end(), "POST /mcp HTTP/1.1");
-
-                let mut length = None;
-                let mut authorized = false;
-                loop {
-                    line.clear();
-                    assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((name, value)) = line.split_once(':') {
-                        if name.eq_ignore_ascii_case("content-length") {
-                            length = Some(value.trim().parse::<usize>().unwrap());
-                        } else if name.eq_ignore_ascii_case("authorization") {
-                            authorized = value.trim() == "Bearer test-token";
-                        }
-                    }
-                }
-                assert!(authorized);
-
-                let mut body = vec![0; length.unwrap()];
-                socket.read_exact(&mut body).await.unwrap();
-                let request: Value = serde_json::from_slice(&body).unwrap();
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (request_line, headers, request) = read_http_request(&mut socket).await;
+                assert_eq!(request_line, "POST /mcp HTTP/1.1");
+                assert!(!headers.contains_key("authorization"));
                 let result = match request["method"].as_str().unwrap() {
                     "server/discover" => json!({
                         "resultType": "complete",
@@ -360,17 +511,8 @@ mod tests {
                     }
                     method => panic!("Unexpected MCP method: {method}"),
                 };
-                let body =
-                    json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string();
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket
-                    .get_mut()
-                    .write_all(response.as_bytes())
-                    .await
-                    .unwrap();
+                let body = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+                respond_http(&mut socket, "200 OK", None, Some(body)).await;
             }
         });
 
@@ -382,7 +524,7 @@ mod tests {
                     "remote",
                     McpTransport::StreamableHttp {
                         url,
-                        bearer_token: Some("test-token".into()),
+                        bearer_token: None,
                     },
                 )
             })
