@@ -112,11 +112,12 @@ description: Review code changes for correctness and missing tests.
 Check edge cases and report each issue with its file and line.
 ```
 
-The model sees the skill's name and description in the `load_skill` tool
-specification. Calling `load_skill` by name returns the Markdown instructions
-and the skill directory for resolving references. With an explicit
+The model sees the skill's name and description in the system prompt when
+`load_skill` is available. Calling `load_skill` by name returns the Markdown
+instructions and the skill directory for resolving references. With an explicit
 `allow_tools` list, include `load_skill` to enable configured skills. Skill
 files are read at registration, and changes take effect on the next run.
+Each `SKILL.md` may be up to 1 MiB.
 Any further file reads or script execution use the tools enabled for the agent.
 
 Library consumers can call

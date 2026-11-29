@@ -192,13 +192,28 @@ mod tests {
             format!("system_prompt: act as a reviewer\n{tool_config}"),
         )
         .unwrap();
-        let skill_dir = config_dir.join("skills/code-review");
-        std::fs::create_dir_all(&skill_dir).unwrap();
-        std::fs::write(
-            skill_dir.join("SKILL.md"),
-            format!("---\nname: code-review\ndescription: Review code changes\n---\n{REVIEW_SKILL_BODY}"),
-        )
-        .unwrap();
+        if expected_tools.contains(&"load_skill") {
+            for (name, description, body) in [
+                (
+                    "code-review",
+                    "Review code changes. ".repeat(26),
+                    REVIEW_SKILL_BODY,
+                ),
+                (
+                    "summarize",
+                    "Summarize documents. ".repeat(26),
+                    "Write a summary.",
+                ),
+            ] {
+                let skill_dir = config_dir.join("skills").join(name);
+                std::fs::create_dir_all(&skill_dir).unwrap();
+                std::fs::write(
+                    skill_dir.join("SKILL.md"),
+                    format!("---\nname: {name}\ndescription: {description}\n---\n{body}"),
+                )
+                .unwrap();
+            }
+        }
         let (provider, agent_config) =
             config::load(cwd.path(), None, args.agent.as_deref()).unwrap();
         let mut output = Vec::new();
@@ -416,7 +431,7 @@ mod tests {
                 ),
                 http("200 OK", "text/event-stream", answer),
             ],
-            "skills: [../skills/code-review]\nallow_tools: [load_skill]",
+            "skills: [../skills/code-review, ../skills/summarize]\nallow_tools: [load_skill]",
             &["load_skill"],
         )
         .await;
@@ -479,12 +494,29 @@ mod tests {
                 .collect();
             assert_eq!(names, expected_tools);
             let messages = payload["messages"].as_array().unwrap();
+            let system_prompt = messages
+                .iter()
+                .find(|message| message["role"] == "system")
+                .and_then(|message| message["content"].as_str())
+                .unwrap();
             if expected_tools.contains(&"load_skill") {
-                let description = payload["tools"][0]["function"]["description"]
+                let index = names.iter().position(|name| *name == "load_skill").unwrap();
+                let description = payload["tools"][index]["function"]["description"]
                     .as_str()
                     .unwrap();
-                assert!(description.contains("code-review: Review code changes"));
-                assert!(!description.contains(REVIEW_SKILL_BODY));
+                assert!(description.chars().count() <= 1024);
+                assert!(!description.contains("Review code changes"));
+                let (base_prompt, catalog) = system_prompt.split_once("\n\n").unwrap();
+                assert_eq!(base_prompt, expected_system_prompt);
+                let (_, catalog) = catalog.split_once('\n').unwrap();
+                let catalog: Value = serde_json::from_str(catalog).unwrap();
+                assert_eq!(
+                    catalog,
+                    serde_json::json!([
+                        {"name": "code-review", "description": "Review code changes. ".repeat(26).trim_end()},
+                        {"name": "summarize", "description": "Summarize documents. ".repeat(26).trim_end()},
+                    ])
+                );
                 if request_index == 0 {
                     assert!(!messages.iter().any(|message| {
                         message["content"]
@@ -500,10 +532,9 @@ mod tests {
                                 .is_some_and(|text| text.contains(REVIEW_SKILL_BODY))
                     }));
                 }
+            } else {
+                assert_eq!(system_prompt, expected_system_prompt);
             }
-            assert!(messages.iter().any(|message| {
-                message["role"] == "system" && message["content"] == expected_system_prompt
-            }));
             assert!(messages.iter().any(|message| {
                 message["role"] == "user" && message["content"] == "review this"
             }));
