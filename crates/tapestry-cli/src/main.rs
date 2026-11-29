@@ -58,7 +58,7 @@ async fn run_turn(
     output: &mut impl Write,
 ) -> Result<()> {
     let client = OpenAiChatModel::from_config(&provider).context("initialize chat model")?;
-    let tools = agent_config.tools(cwd);
+    let tools = agent_config.tools(cwd).context("register agent tools")?;
     let (_thread, handle) = TapestryThread::spawn(Arc::new(client), Arc::new(tools));
     let mut events = handle.subscribe(0).await?;
     let mut adapter = CliEventAdapter::new();
@@ -141,6 +141,8 @@ mod tests {
 
     use super::*;
 
+    const REVIEW_SKILL_BODY: &str = "Check the edge cases before approving.";
+
     async fn run_against(responses: Vec<String>) -> (Result<()>, Vec<String>) {
         run_with_args(&["-a", "reviewer"], "act as a reviewer", responses).await
     }
@@ -190,6 +192,13 @@ mod tests {
             format!("system_prompt: act as a reviewer\n{tool_config}"),
         )
         .unwrap();
+        let skill_dir = config_dir.join("skills/code-review");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            format!("---\nname: code-review\ndescription: Review code changes\n---\n{REVIEW_SKILL_BODY}"),
+        )
+        .unwrap();
         let (provider, agent_config) =
             config::load(cwd.path(), None, args.agent.as_deref()).unwrap();
         let mut output = Vec::new();
@@ -217,6 +226,18 @@ mod tests {
             "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    fn tool_response(name: &str, arguments: Value) -> String {
+        let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {
+            "tool_calls": [{"index": 0, "id": format!("call_{name}"),
+                "type": "function", "function": {
+                    "name": name, "arguments": arguments.to_string()
+                }}]
+        }, "finish_reason": null}]});
+        http("200 OK", "text/event-stream", &format!(
+            "data: {chunk}\n\ndata: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n"
+        ))
     }
 
     #[tokio::test]
@@ -305,17 +326,6 @@ mod tests {
 
     #[tokio::test]
     async fn builtin_files_write_then_read_in_the_cli_working_directory() {
-        fn tool_response(name: &str, arguments: Value) -> String {
-            let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {
-                "tool_calls": [{"index": 0, "id": format!("call_{name}"),
-                    "type": "function", "function": {
-                        "name": name, "arguments": arguments.to_string()
-                    }}]
-            }, "finish_reason": null}]});
-            http("200 OK", "text/event-stream", &format!(
-                "data: {chunk}\n\ndata: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n"
-            ))
-        }
         let (result, events) = run_against(vec![
             tool_response("write_file", serde_json::json!({"path": "created.txt", "content": "hello files"})),
             tool_response("read_file", serde_json::json!({"path": "created.txt"})),
@@ -390,6 +400,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_loads_configured_skill_on_demand() {
+        let answer = concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"reviewed\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (result, events) = run_with_tool_config(
+            &["-a", "reviewer"],
+            "act as a reviewer",
+            vec![
+                tool_response(
+                    "load_skill",
+                    serde_json::json!({"name": "code-review", "description": "Review the change"}),
+                ),
+                http("200 OK", "text/event-stream", answer),
+            ],
+            "skills: [../skills/code-review]\nallow_tools: [load_skill]",
+            &["load_skill"],
+        )
+        .await;
+        result.unwrap();
+        assert_eq!(events.last().map(String::as_str), Some("reviewed"));
+    }
+
+    #[tokio::test]
     async fn model_errors_fail_the_command_with_the_error_message() {
         let (result, events) = run_against(vec![http(
             "400 Bad Request",
@@ -409,7 +444,7 @@ mod tests {
         expected_system_prompt: &str,
         expected_tools: &[&str],
     ) {
-        for http in responses {
+        for (request_index, http) in responses.into_iter().enumerate() {
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = BufReader::new(socket);
             let mut line = String::new();
@@ -444,6 +479,28 @@ mod tests {
                 .collect();
             assert_eq!(names, expected_tools);
             let messages = payload["messages"].as_array().unwrap();
+            if expected_tools.contains(&"load_skill") {
+                let description = payload["tools"][0]["function"]["description"]
+                    .as_str()
+                    .unwrap();
+                assert!(description.contains("code-review: Review code changes"));
+                assert!(!description.contains(REVIEW_SKILL_BODY));
+                if request_index == 0 {
+                    assert!(!messages.iter().any(|message| {
+                        message["content"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(REVIEW_SKILL_BODY))
+                    }));
+                } else {
+                    assert!(messages.iter().any(|message| {
+                        message["role"] == "tool"
+                            && message["tool_call_id"] == "call_load_skill"
+                            && message["content"]
+                                .as_str()
+                                .is_some_and(|text| text.contains(REVIEW_SKILL_BODY))
+                    }));
+                }
+            }
             assert!(messages.iter().any(|message| {
                 message["role"] == "system" && message["content"] == expected_system_prompt
             }));

@@ -66,8 +66,8 @@ allow_tools: [read_file]
 ```
 
 `allow_tools` is an optional list of tool names in the selected agent template.
-Omitting it enables all three built-in tools (`read_file`, `write_file`, `shell`),
-including when no `-a` is supplied. An explicit empty list (`allow_tools: []`)
+Omitting it enables the three built-in tools (`read_file`, `write_file`, `shell`)
+and `load_skill` when skills are configured. An explicit empty list (`allow_tools: []`)
 disables all tools. A nonempty list enables only those tools; duplicates are
 ignored. Unknown names, null, and non-list values fail configuration loading.
 Excluded tools are not advertised to the model or registered for execution,
@@ -90,6 +90,40 @@ from that project's directory. Each run prints tool calls
 (`tool call: name(args)`), tool results (`tool result: name: output`) and the
 assistant's final text to stdout. Failures produce a nonzero exit status and a
 diagnostic on stderr.
+
+### Load Agent Skills
+
+An agent template can opt into local skill directories. Relative paths are
+resolved from the template's directory. For example, in `.agents/reviewer.yaml`:
+
+```yaml
+system_prompt: Review code changes.
+skills: [skills/code-review]
+allow_tools: [load_skill, read_file]
+```
+
+Create `.agents/skills/code-review/SKILL.md`:
+
+```markdown
+---
+name: code-review
+description: Review code changes for correctness and missing tests.
+---
+Check edge cases and report each issue with its file and line.
+```
+
+The model sees the skill's name and description in the `load_skill` tool
+specification. Calling `load_skill` by name returns the Markdown instructions
+and the skill directory for resolving references. With an explicit
+`allow_tools` list, include `load_skill` to enable configured skills. Skill
+files are read at registration, and changes take effect on the next run.
+Any further file reads or script execution use the tools enabled for the agent.
+
+Library consumers can call
+`tools.register_skills([".agents/skills/code-review"])?` on their
+`ToolRegistry` before passing it to `TapestryThread::spawn` or `AgentLoop`.
+See the [Agent Skills specification](https://agentskills.io/specification)
+for the `SKILL.md` format.
 
 ### Register MCP tools in Core
 
