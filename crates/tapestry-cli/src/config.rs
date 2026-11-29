@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize};
-use tapestry_core::{BuiltinToolsConfig, GenaiProviderConfig, ToolRegistry};
+use tapestry_core::{BuiltinToolsConfig, GenaiProviderConfig, ToolRegistry, LOAD_SKILL_TOOL_NAME};
 use url::Url;
 
 #[derive(Deserialize)]
@@ -22,16 +22,18 @@ pub(crate) struct AgentConfig {
     pub(crate) system_prompt: String,
     #[serde(default = "default_allow_tools")]
     allow_tools: Vec<String>,
+    #[serde(default)]
+    skills: Vec<PathBuf>,
 }
 
 fn default_allow_tools() -> Vec<String> {
-    ["read_file", "write_file", "shell"]
+    ["read_file", "write_file", "shell", LOAD_SKILL_TOOL_NAME]
         .map(str::to_owned)
         .to_vec()
 }
 
 impl AgentConfig {
-    pub(crate) fn tools(&self, cwd: &Path) -> ToolRegistry {
+    pub(crate) fn tools(&self, cwd: &Path) -> Result<ToolRegistry> {
         let allows = |name: &str| self.allow_tools.iter().any(|tool| tool == name);
         let mut registry = ToolRegistry::new();
         BuiltinToolsConfig {
@@ -41,7 +43,10 @@ impl AgentConfig {
             shell: allows("shell"),
         }
         .register(&mut registry);
-        registry
+        if allows(LOAD_SKILL_TOOL_NAME) {
+            registry.register_skills(&self.skills)?;
+        }
+        Ok(registry)
     }
 }
 
@@ -60,6 +65,7 @@ pub(crate) fn load(
         None => AgentConfig {
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_owned(),
             allow_tools: default_allow_tools(),
+            skills: Vec::new(),
         },
     };
     Ok((provider, system_prompt))
@@ -78,7 +84,7 @@ fn validate_agent_name(agent_name: &str) -> Result<()> {
 
 fn load_agent(cwd: &Path, home: Option<&Path>, agent_name: &str) -> Result<AgentConfig> {
     let agent_file = Path::new("agents").join(format!("{agent_name}.yaml"));
-    let (agent, agent_path): (AgentConfig, _) = read_yaml(cwd, home, &agent_file)?;
+    let (mut agent, agent_path): (AgentConfig, _) = read_yaml(cwd, home, &agent_file)?;
     ensure!(
         !agent.system_prompt.trim().is_empty(),
         "{}: system_prompt is empty",
@@ -86,10 +92,21 @@ fn load_agent(cwd: &Path, home: Option<&Path>, agent_name: &str) -> Result<Agent
     );
     for name in &agent.allow_tools {
         ensure!(
-            matches!(name.as_str(), "read_file" | "write_file" | "shell"),
-            "{}: unknown tool `{name}` in allow_tools; expected read_file, write_file, or shell",
+            matches!(name.as_str(), "read_file" | "write_file" | "shell" | LOAD_SKILL_TOOL_NAME),
+            "{}: unknown tool `{name}` in allow_tools; expected read_file, write_file, shell, or load_skill",
             agent_path.display()
         );
+    }
+    let base = agent_path
+        .parent()
+        .context("determine agent template directory")?;
+    for directory in &mut agent.skills {
+        ensure!(
+            !directory.as_os_str().is_empty(),
+            "{}: empty skill directory",
+            agent_path.display()
+        );
+        *directory = base.join(&*directory);
     }
     Ok(agent)
 }
@@ -187,11 +204,40 @@ mod tests {
             let agent = load_agent(cwd.path(), None, "reviewer").unwrap();
             let names: Vec<_> = agent
                 .tools(cwd.path())
+                .unwrap()
                 .specs()
                 .into_iter()
                 .map(|s| s.name)
                 .collect();
             assert_eq!(names, expected);
+        }
+    }
+
+    #[test]
+    fn configured_skills_follow_the_agent_tool_allowlist() {
+        let cwd = tempfile::tempdir().unwrap();
+        let agents = cwd.path().join(".agents");
+        let skill = agents.join("skills/review");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: review\ndescription: Review changes\n---\nCheck the diff.",
+        )
+        .unwrap();
+
+        for (allow_tools, enabled) in [
+            ("", true),
+            ("allow_tools: []", false),
+            ("allow_tools: [read_file]", false),
+        ] {
+            fs::write(
+                agents.join("reviewer.yaml"),
+                format!("system_prompt: Review\nskills: [skills/review]\n{allow_tools}"),
+            )
+            .unwrap();
+            let agent = load_agent(cwd.path(), None, "reviewer").unwrap();
+            let tools = agent.tools(cwd.path()).unwrap();
+            assert_eq!(tools.get(LOAD_SKILL_TOOL_NAME).is_some(), enabled);
         }
     }
 

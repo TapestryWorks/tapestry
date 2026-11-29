@@ -398,14 +398,19 @@ pub trait Agent: Send + Sync {
             middleware.before_model(&hook_ctx, &events).await?;
         }
         events.extend(ctx.flush_reminders().await?);
+        let tools = allow_tools.then(|| self.tools());
+        let mut system_prompt = ctx.config.effective_system_prompt();
+        if let Some(catalog) = tools.and_then(|tools| tools.skill_catalog.as_deref()) {
+            let prompt = system_prompt.get_or_insert_with(String::new);
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            prompt.push_str(catalog);
+        }
         let request = ModelRequest {
-            system_prompt: ctx.config.effective_system_prompt(),
+            system_prompt,
             events,
-            tools: if allow_tools {
-                self.tools().specs()
-            } else {
-                Vec::new()
-            },
+            tools: tools.map(ToolRegistry::specs).unwrap_or_default(),
             iteration,
         };
         let output = self.reasoning(ctx, request).await?;

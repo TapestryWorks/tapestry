@@ -15,6 +15,7 @@ pub mod model;
 pub mod projection;
 pub mod recorder;
 mod reminder;
+pub mod skills;
 pub mod store;
 pub mod thread;
 pub mod tool;
@@ -50,6 +51,7 @@ pub use model::genai::{
 };
 pub use model::{OpenAiChatModel, OpenAiResponseModel};
 pub use recorder::Recorder;
+pub use skills::LOAD_SKILL_TOOL_NAME;
 pub use store::{EventStore, EventSubscription, InMemoryEventStore, NewEvent, SubscriptionSource};
 pub use thread::{TapestryThread, ThreadBuilder, ThreadHandle};
 pub use tool::{EchoTool, Tool, ToolRegistry};

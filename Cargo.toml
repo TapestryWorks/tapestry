@@ -40,6 +40,7 @@ futures-util = { version = "0.3", default-features = false }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde_yaml_ng = "0.10"
+unicode-normalization = "0.1"
 url = "2"
 tempfile = "3"
 libc = "0.2"
