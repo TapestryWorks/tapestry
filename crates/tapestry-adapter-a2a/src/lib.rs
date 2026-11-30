@@ -613,6 +613,16 @@ mod tests {
                 },)
             ))
             .is_empty());
+        assert!(adapter
+            .adapt(&event(
+                3,
+                Some(turn()),
+                EventMsg::PersonalMemoryUpdated(tapestry_protocol::PersonalMemoryUpdatedEvent {
+                    name: None,
+                    memories: vec![],
+                }),
+            ))
+            .is_empty());
     }
 
     #[test]

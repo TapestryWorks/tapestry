@@ -8,6 +8,7 @@ use tapestry_protocol::{
 };
 
 use crate::agent::{Agent, TurnContext};
+use crate::middleware::AuxiliaryModelCall;
 use crate::{ConversationProjection, CoreError};
 
 const SUMMARY_PREFIX: &str = "Summary of earlier conversation (background only):\n";
@@ -239,7 +240,15 @@ async fn summarize<A: Agent + ?Sized>(
             tools: Vec::new(),
             iteration: ctx.iteration(),
         };
-        let Some(response) = ctx.summarize_memory_batch(agent, request, deadline).await? else {
+        let Some(response) = ctx
+            .complete_auxiliary_model_call(
+                agent,
+                request,
+                deadline,
+                AuxiliaryModelCall::MemoryCompaction,
+            )
+            .await?
+        else {
             summary = None;
             break;
         };

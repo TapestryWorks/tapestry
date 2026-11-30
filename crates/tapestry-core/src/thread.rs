@@ -765,6 +765,190 @@ mod tests {
         }
     }
 
+    struct PersonalMemoryModel;
+
+    #[async_trait::async_trait]
+    impl ModelClient for PersonalMemoryModel {
+        async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
+            use serde_json::{json, Value};
+            use tapestry_protocol::{ToolCall, ToolCallId};
+
+            if request
+                .tools
+                .iter()
+                .any(|tool| tool.name == crate::EXTRACT_PERSONAL_MEMORY_TOOL_NAME)
+            {
+                assert_eq!(request.tools.len(), 1);
+                assert_eq!(request.events.len(), 1);
+                let EventMsg::UserMessage(message) = &request.events[0].msg else {
+                    panic!("expected a user-only extraction request");
+                };
+                let input: Value = serde_json::from_str(&message.content).unwrap();
+                let text = input["current_user_message"].as_str().unwrap();
+                let previous = input["existing_personal_memory"].as_array().unwrap();
+                let memories = match text {
+                    "今后请用普通话回复" => json!([
+                        {"key": "reply_language", "kind": "preference", "value": "普通话", "evidence": text},
+                        {"key": "hobby", "kind": "interest", "value": "帆船", "evidence": "我喜欢帆船"}
+                    ]),
+                    "有空我长期关注 Rust" => json!([
+                        {"key": "rust", "kind": "interest", "value": "长期关注 Rust", "evidence": "长期关注 Rust"}
+                    ]),
+                    "改用粤语回复" => {
+                        assert_eq!(previous[0]["key"], "rust");
+                        assert_eq!(previous[1]["value"], "普通话");
+                        json!([
+                            {"key": "reply_language", "kind": "preference", "value": "粤语", "evidence": text}
+                        ])
+                    }
+                    "提取服务故障" => return Err(CoreError::Model("unavailable".into())),
+                    _ => json!([]),
+                };
+                return Ok(ModelResponse {
+                    content: None,
+                    tool_calls: vec![ToolCall::new(
+                        ToolCallId::generate(),
+                        crate::EXTRACT_PERSONAL_MEMORY_TOOL_NAME,
+                        json!({"memories": memories}),
+                    )],
+                    usage: tapestry_protocol::TokenUsage {
+                        input_tokens: 7,
+                        ..Default::default()
+                    },
+                });
+            }
+
+            let history = request_history(&request);
+            let memory = match history.first() {
+                Some(ConversationItem::User { content, .. })
+                    if content.starts_with("Personal memory from") =>
+                {
+                    content.clone()
+                }
+                _ => "no personal memory".into(),
+            };
+            Ok(ModelResponse {
+                content: Some(memory),
+                tool_calls: vec![],
+                usage: Default::default(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn personal_memory_is_automatically_extracted_and_corrected() {
+        let mut client = Client::spawn(Arc::new(PersonalMemoryModel)).await;
+        client.configure().await;
+        let original = "今后请用普通话回复";
+        assert_eq!(
+            agent_text(&client.turn(original, Some("alice")).await),
+            "no personal memory"
+        );
+
+        client
+            .settings(ThreadSettings {
+                personal_memory: Some(true),
+                ..Default::default()
+            })
+            .await;
+        let events = client.turn(original, Some("alice")).await;
+        let first = events
+            .iter()
+            .find_map(|event| match &event.msg {
+                EventMsg::PersonalMemoryUpdated(snapshot) => Some(snapshot),
+                _ => None,
+            })
+            .unwrap();
+        let source = events
+            .iter()
+            .find(|event| matches!(event.msg, EventMsg::UserMessage(_)))
+            .unwrap();
+        assert_eq!(first.memories.len(), 1);
+        assert_eq!(first.memories[0].source_log_position, source.log_position);
+        assert!(agent_text(&events).contains("普通话"));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event.msg, EventMsg::ToolCallBegin(_))));
+        assert!(events.iter().any(|event| matches!(&event.msg, EventMsg::TokenCount(count) if count.usage.input_tokens == 7)));
+
+        let repeated = client.turn(original, Some("alice")).await;
+        assert!(!repeated
+            .iter()
+            .any(|event| matches!(event.msg, EventMsg::PersonalMemoryUpdated(_))));
+        assert!(
+            agent_text(&client.turn("有空我长期关注 Rust", Some("alice")).await)
+                .contains("长期关注 Rust")
+        );
+        let corrected = agent_text(&client.turn("改用粤语回复", Some("alice")).await);
+        assert!(corrected.contains("粤语"));
+        assert!(corrected.contains("长期关注 Rust"));
+        assert!(!corrected.contains("普通话"));
+
+        assert_eq!(
+            agent_text(&client.turn("开始吧", Some("bob")).await),
+            "no personal memory"
+        );
+        assert!(agent_text(&client.turn("提取服务故障", Some("alice")).await).contains("粤语"));
+        client
+            .settings(ThreadSettings {
+                personal_memory: Some(false),
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(
+            agent_text(&client.turn("提取服务故障", Some("alice")).await),
+            "no personal memory"
+        );
+    }
+
+    #[tokio::test]
+    async fn personal_memory_survives_sqlite_resume_and_history_compaction() {
+        use tapestry_protocol::{MemoryCompression, MemoryCompressionMode};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.sqlite");
+        let settings = ThreadSettings {
+            personal_memory: Some(true),
+            memory_compression: Some(MemoryCompression {
+                mode: MemoryCompressionMode::Truncate,
+                trigger_bytes: 100,
+                target_bytes: 50,
+            }),
+            ..Default::default()
+        };
+        let (thread, handle) = TapestryThread::builder(Arc::new(PersonalMemoryModel), test_tools())
+            .event_store(Arc::new(
+                crate::SqliteEventStore::open(&path).await.unwrap(),
+            ))
+            .spawn();
+        let thread_id = handle.thread_id();
+        let mut client = Client::new(handle).await;
+        client
+            .send(Command::UpdateSettings {
+                settings: settings.clone(),
+            })
+            .await;
+        let prior = client.turn("今后请用普通话回复", None).await;
+        drop(client);
+        thread.join().await.unwrap();
+
+        let store = Arc::new(crate::SqliteEventStore::open(&path).await.unwrap());
+        let (_thread, handle) =
+            TapestryThread::builder(Arc::new(PersonalMemoryModel), test_tools())
+                .event_store(store)
+                .resume(thread_id)
+                .await
+                .unwrap();
+        let mut client = Client::after(handle, prior.last().unwrap().log_position).await;
+        client.send(Command::UpdateSettings { settings }).await;
+        let follow_up = client.turn("继续", None).await;
+        assert!(follow_up.iter().any(|event| matches!(&event.msg, EventMsg::HistoryCompacted(checkpoint) if checkpoint.retained_from > prior.last().unwrap().log_position)));
+        assert!(agent_text(&follow_up).contains("普通话"));
+        assert!(!follow_up
+            .iter()
+            .any(|event| matches!(event.msg, EventMsg::PersonalMemoryUpdated(_))));
+    }
+
     #[tokio::test]
     async fn named_user_is_rendered_for_model() {
         let mut c = Client::spawn(Arc::new(MockModelClient)).await;

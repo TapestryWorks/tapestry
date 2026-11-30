@@ -220,6 +220,10 @@ mod tests {
             EventMsg::SystemReminder(SystemReminderEvent {
                 reminder: SystemReminder::ToolLimitReached,
             }),
+            EventMsg::PersonalMemoryUpdated(tapestry_protocol::PersonalMemoryUpdatedEvent {
+                name: None,
+                memories: vec![],
+            }),
             EventMsg::HistoryCompacted(tapestry_protocol::HistoryCompactedEvent {
                 retained_from: 1,
                 summary: Some("summary".into()),

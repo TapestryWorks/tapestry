@@ -35,6 +35,10 @@ struct Args {
     #[arg(long, default_value = "You are a helpful assistant.")]
     system_prompt: String,
 
+    /// Automatically extract and use personal memory in each conversation.
+    #[arg(long)]
+    personal_memory: bool,
+
     /// Use the deterministic mock model without API credentials.
     #[arg(long)]
     mock: bool,
@@ -83,6 +87,7 @@ async fn main() -> Result<()> {
                 args.model
             }),
             system_prompt: Some(args.system_prompt),
+            personal_memory: args.personal_memory.then_some(true),
             ..Default::default()
         },
         base_url,

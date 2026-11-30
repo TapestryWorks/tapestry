@@ -34,7 +34,8 @@ impl EventMsg {
             Self::ModelRequestStarted(_) | Self::ModelRequestCompleted(_) => EventCategory::Model,
             Self::EnvironmentContextUpdated(_)
             | Self::SystemReminder(_)
-            | Self::HistoryCompacted(_) => EventCategory::Context,
+            | Self::HistoryCompacted(_)
+            | Self::PersonalMemoryUpdated(_) => EventCategory::Context,
             Self::TokenCount(_) => EventCategory::Usage,
             Self::Warning(_) | Self::Error(_) => EventCategory::Diagnostic,
         }
@@ -51,6 +52,7 @@ impl EventMsg {
             Self::EnvironmentContextUpdated(_) => "environment_context_updated",
             Self::SystemReminder(_) => "system_reminder",
             Self::HistoryCompacted(_) => "history_compacted",
+            Self::PersonalMemoryUpdated(_) => "personal_memory_updated",
             Self::AssistantMessageStart(_) => "assistant_message_start",
             Self::AssistantMessageDelta(_) => "assistant_message_delta",
             Self::AssistantMessage(_) => "assistant_message",
@@ -232,6 +234,18 @@ mod tests {
                     retained_from: 7,
                     summary: Some("previous context".into()),
                     environment_context: Some(EnvironmentContext::Unavailable),
+                }),
+                EventCategory::Context,
+            ),
+            (
+                EventMsg::PersonalMemoryUpdated(PersonalMemoryUpdatedEvent {
+                    name: Some("alice".into()),
+                    memories: vec![PersonalMemory {
+                        key: "preferred_language".into(),
+                        kind: PersonalMemoryKind::Preference,
+                        value: "简体中文".into(),
+                        source_log_position: 3,
+                    }],
                 }),
                 EventCategory::Context,
             ),

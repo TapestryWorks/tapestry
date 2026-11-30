@@ -11,6 +11,7 @@ pub struct ThreadConfig {
     /// Inject date/time-zone context into history at the start of each turn.
     pub include_time_context: bool,
     pub memory_compression: Option<MemoryCompression>,
+    pub personal_memory: bool,
 }
 
 impl Default for ThreadConfig {
@@ -22,6 +23,7 @@ impl Default for ThreadConfig {
             agent_name: None,
             include_time_context: true,
             memory_compression: None,
+            personal_memory: false,
         }
     }
 }
@@ -42,6 +44,9 @@ impl ThreadConfig {
         }
         if let Some(compression) = settings.memory_compression {
             self.memory_compression = Some(compression);
+        }
+        if let Some(enabled) = settings.personal_memory {
+            self.personal_memory = enabled;
         }
         if let Some(include) = settings.include_time_context {
             self.include_time_context = include;

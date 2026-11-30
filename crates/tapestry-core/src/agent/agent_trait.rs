@@ -12,7 +12,7 @@ use tapestry_protocol::{
 
 use crate::config::ThreadConfig;
 use crate::error::CoreError;
-use crate::middleware::{HookCtx, Middleware, ToolDecision};
+use crate::middleware::{AuxiliaryModelCall, HookCtx, Middleware, ToolDecision};
 use crate::model::ModelClient;
 use crate::recorder::Recorder;
 use crate::reminder::ReminderQueue;
@@ -108,6 +108,7 @@ pub struct TurnContext<'a> {
     model_calls: u64,
     usage: TokenUsage,
     model_iteration_started: bool,
+    pub(crate) personal_memory_source: Option<Event>,
     pending_tool_calls: Option<Vec<ToolCall>>,
     reminders: Arc<ReminderQueue>,
 }
@@ -125,6 +126,7 @@ impl<'a> TurnContext<'a> {
             usage: TokenUsage::default(),
             model_iteration_started: false,
             initial_step,
+            personal_memory_source: None,
             pending_tool_calls: None,
             reminders,
         }
@@ -172,23 +174,28 @@ impl<'a> TurnContext<'a> {
         )
     }
 
-    pub(crate) async fn summarize_memory_batch<A: Agent + ?Sized>(
+    pub(crate) async fn complete_auxiliary_model_call<A: Agent + ?Sized>(
         &mut self,
         agent: &A,
         request: ModelRequest,
         deadline: tokio::time::Instant,
+        kind: AuxiliaryModelCall,
     ) -> Result<Option<ModelResponse>, CoreError> {
         let hook_ctx = self
             .hook_ctx(Some(request.iteration))
-            .for_memory_compaction();
+            .for_auxiliary_model_call(kind);
         for middleware in agent.middlewares() {
             middleware.before_model(&hook_ctx, &request.events).await?;
         }
 
-        let span = self
-            .recorder
-            .trace_mut()
-            .map(|trace| trace.memory_summary(&self.config.model, request.iteration));
+        let span = self.recorder.trace_mut().map(|trace| match kind {
+            AuxiliaryModelCall::MemoryCompaction => {
+                trace.memory_summary(&self.config.model, request.iteration)
+            }
+            AuxiliaryModelCall::PersonalMemory => {
+                trace.personal_memory(&self.config.model, request.iteration)
+            }
+        });
         let result = tokio::time::timeout_at(deadline, agent.model().complete(request)).await;
         if let Some((span, trace)) = span.zip(self.recorder.trace_mut()) {
             match &result {
@@ -436,6 +443,11 @@ pub trait Agent: Send + Sync {
             events = window;
             ctx.usage += summary_usage;
         }
+        crate::personal_memory::select_model_snapshot(
+            &mut events,
+            ctx.recorder.projection(),
+            ctx.config.personal_memory,
+        );
         let hook_ctx = ctx.hook_ctx(Some(iteration));
         for middleware in self.middlewares() {
             middleware.before_model(&hook_ctx, &events).await?;
@@ -687,6 +699,14 @@ pub trait Agent: Send + Sync {
                 .await?;
         }
         ctx.flush_reminders().await?;
+        let memory_source = ctx
+            .personal_memory_source
+            .take()
+            .filter(|_| !matches!(ctx.initial_step, TurnStep::Done { .. }));
+        if let Some(user) = memory_source {
+            let usage = crate::personal_memory::extract(self, ctx, user).await?;
+            ctx.usage += usage;
+        }
         let outcome = self.forward(ctx).await?;
         for middleware in self.middlewares() {
             middleware.after_turn(&hook_ctx).await?;

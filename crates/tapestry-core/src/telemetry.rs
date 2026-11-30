@@ -321,6 +321,10 @@ impl TurnTrace {
         self.model_step("agent.memory.summarize", model, iteration)
     }
 
+    pub(crate) fn personal_memory(&self, model: &str, iteration: u32) -> Span {
+        self.model_step("agent.memory.extract", model, iteration)
+    }
+
     fn model_step(&self, name: &str, model: &str, iteration: u32) -> Span {
         self.step(
             name,

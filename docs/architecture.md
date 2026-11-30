@@ -413,3 +413,31 @@ Later model snapshots start at the checkpoint's retained log position.
 The default formatter puts the summary and environment baseline before the
 retained events. The current turn and pending reminders follow the usual
 projection rules. Raw event replay continues to include the original turns.
+
+### Personal memory extraction
+
+`ThreadSettings::personal_memory` enables an auxiliary model call after the
+before-turn hooks and before the first conversational model call. The request
+contains only the current user message, the same speaker's existing personal
+memory, and the built-in `extract_personal_memory` tool. The model proposes
+short entries and quotes supporting text from the current message. Core
+validates the tool payload and checks that each quote occurs in the source
+message. The 8-second model deadline and invalid model responses leave the
+prior profile available to the turn. Blank messages and messages over 16 KiB
+skip extraction. The model middleware hooks observe extraction through
+`HookCtx::is_personal_memory_extraction()`, and usage counts toward the
+turn total. Extraction uses its own `agent.memory.extract` trace span.
+
+Core writes a `PersonalMemoryUpdated` context event only when the active
+snapshot changes. A repeated key updates the entry, unchanged entries keep
+their original source position, and each snapshot holds up to 24 entries.
+The event stores the source message's log position per entry. The default
+formatter presents the current speaker's latest snapshot as background data,
+including when its event predates the retained history window. Replay restores
+the snapshots through the same projection as live appends. Disabling the
+setting stops extraction and injection. Prior events remain in the log.
+Speaker names scope the projection within a thread and come from client input.
+
+The native event feed carries the snapshot. AG-UI exposes it as a CUSTOM event
+when the Context filter is selected. A2A and the CLI leave it out of their
+rendered output.

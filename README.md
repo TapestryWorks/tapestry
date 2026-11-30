@@ -184,6 +184,26 @@ each `StartTurn` to the same `ThreadHandle`. Compaction checkpoints are
 persisted in the event log, so `ThreadBuilder::resume` restores the last model
 window. Submit settings again after resuming to apply the policy to new turns.
 
+### Automatically extract personal memory
+
+```bash
+cargo run -p tapestry-cli -- --interactive --personal-memory
+```
+
+With personal memory enabled, the agent automatically extracts durable user
+facts, interests, preferences, goals, ongoing projects, and constraints. For
+example, “Please use British English from now on” can create a reply-language
+preference. A later correction updates the same memory key. The next reply can
+use the updated memory, including after history compaction.
+
+Enable it in the Rust API with `ThreadSettings { personal_memory: Some(true),
+..Default::default() }` in `Command::UpdateSettings`, or use
+`tapestry-server --personal-memory`. The feature is off by default. Each
+eligible turn makes one extra request to the configured, tool-capable model.
+Memory belongs to one thread and speaker name. To recover it after a process
+restart, use a durable `EventStore`, resume the same thread, and reapply the
+setting. The CLI and server commands use the default in-memory store.
+
 ### Load Agent Skills
 
 An agent template can opt into local skill directories. Relative paths are
