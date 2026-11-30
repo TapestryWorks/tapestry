@@ -34,6 +34,7 @@ pub enum EventMsg {
     UserMessage(UserMessageEvent),
     EnvironmentContextUpdated(EnvironmentContextUpdatedEvent),
     SystemReminder(SystemReminderEvent),
+    HistoryCompacted(HistoryCompactedEvent),
     AssistantMessageStart(AssistantMessageStartEvent),
     AssistantMessageDelta(AssistantMessageDeltaEvent),
     AssistantMessage(AssistantMessageEvent),
@@ -83,6 +84,18 @@ pub struct EnvironmentContextUpdatedEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemReminderEvent {
     pub reminder: SystemReminder,
+}
+
+/// Checkpoint for model-facing history. The raw log still contains every turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryCompactedEvent {
+    /// Inclusive log position of the first turn still retained verbatim.
+    pub retained_from: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Latest environment snapshot before the retained turns, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_context: Option<EnvironmentContext>,
 }
 
 /// Opens an assistant message; deltas and the final message share its id.

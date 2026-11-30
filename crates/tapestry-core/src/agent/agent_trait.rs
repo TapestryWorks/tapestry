@@ -392,12 +392,18 @@ pub trait Agent: Send + Sync {
             }))
             .await?;
         ctx.flush_reminders().await?;
-        let mut events = ctx.recorder.events().await?;
+        let mut events = ctx.recorder.model_events().await?;
         let hook_ctx = ctx.hook_ctx(Some(iteration));
         for middleware in self.middlewares() {
             middleware.before_model(&hook_ctx, &events).await?;
         }
         events.extend(ctx.flush_reminders().await?);
+        if let Some(policy) = ctx.config.memory_compression {
+            let (window, summary_usage) =
+                crate::memory::compact(ctx.recorder, self.model().as_ref(), events, policy).await?;
+            events = window;
+            ctx.usage += summary_usage;
+        }
         let tools = allow_tools.then(|| self.tools());
         let mut system_prompt = ctx.config.effective_system_prompt();
         if let Some(catalog) = tools.and_then(|tools| tools.skill_catalog.as_deref()) {

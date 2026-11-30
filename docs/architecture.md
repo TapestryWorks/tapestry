@@ -368,3 +368,18 @@ Unix opens use `O_NONBLOCK` to prevent FIFO replacement races from blocking.
 Shell captures bounded stdout/stderr and
 applies a timeout, with direct-child kill-on-drop. Descendant process isolation
 is not provided.
+
+### Model history compaction
+
+The thread stores complete turns in the event log. With `MemoryCompression`
+configured, the agent measures completed turns and any previous summary at a
+model request boundary. When the trigger is exceeded, it chooses a suffix of
+whole completed turns and records a `HistoryCompacted` context event. The
+checkpoint contains the retained log position, an optional rolling summary,
+and the most recent environment snapshot that was evicted. LLM summaries use
+an isolated completion with an empty tool list.
+
+Later model snapshots start at the checkpoint's retained log position.
+The default formatter puts the summary and environment baseline before the
+retained events. The current turn and pending reminders follow the usual
+projection rules. Raw event replay continues to include the original turns.

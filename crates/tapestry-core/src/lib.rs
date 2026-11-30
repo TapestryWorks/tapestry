@@ -10,6 +10,7 @@ pub mod context;
 pub mod error;
 pub mod formatter;
 pub mod mcp;
+mod memory;
 pub mod middleware;
 pub mod model;
 pub mod projection;
@@ -43,8 +44,8 @@ pub use model::{
 };
 pub use projection::ConversationProjection;
 pub use tapestry_protocol::{
-    ConversationItem, EnvironmentContext, ModelRequest, ModelResponse, SystemReminder, TokenUsage,
-    ToolCallId, ToolResult, ToolSpec,
+    ConversationItem, EnvironmentContext, MemoryCompression, MemoryCompressionMode, ModelRequest,
+    ModelResponse, SystemReminder, TokenUsage, ToolCallId, ToolResult, ToolSpec,
 };
 
 pub use model::genai::{

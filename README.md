@@ -14,7 +14,7 @@ This repository contains the first-version agent kernel inspired by [OpenAI Code
 | [`tapestry-core`](crates/tapestry-core) | Thread lifecycle, agent loop, model + tool interfaces |
 | [`tapestry-adapter-agui`](crates/tapestry-adapter-agui) | Tapestry event stream to AG-UI 1.0 events |
 | [`tapestry-adapter-a2a`](crates/tapestry-adapter-a2a) | Tapestry event stream to A2A 1.0 streaming responses |
-| [`tapestry-cli`](crates/tapestry-cli) | Run one agent turn and stream its events in the terminal |
+| [`tapestry-cli`](crates/tapestry-cli) | Run an agent in the terminal with single-turn or interactive input |
 | [`tapestry-server`](crates/tapestry-server) | Serve an agent over native Tapestry HTTP/SSE or A2A 1.0 HTTP+JSON |
 
 ## Pre-commit formatting
@@ -151,6 +151,37 @@ from that project's directory. Each run prints tool calls
 (`tool call: name(args)`), tool results (`tool result: name: output`) and the
 assistant's final text to stdout. Failures produce a nonzero exit status and a
 diagnostic on stderr.
+
+### Continue a conversation with memory compression
+
+Use `--interactive` (or `-i`) to send one question per line to the same
+thread. Press Ctrl-D or close stdin to end the session. An optional `-p`
+supplies the first question.
+
+```bash
+cargo run -p tapestry-cli -- --interactive --memory-compression llm \
+  --memory-trigger-bytes 48000 --memory-target-bytes 24000
+```
+
+Both modes start compressing when completed conversation history grows strictly
+beyond `memory-trigger-bytes`. After compaction, retained history is strictly
+smaller than `memory-target-bytes`. Set both to positive values with the target
+below the trigger. The budgets count the UTF-8 JSON size of normalized user and
+assistant messages, tool results, and the summary. The current turn, model
+system prompt, tool definitions, environment context, and reminders are separate
+from this history budget.
+
+- `truncate` keeps the longest recent sequence of whole turns that fits.
+- `llm` keeps recent whole turns and uses the configured model to summarize
+  older turns along with any previous summary. Compaction prioritizes the most
+  recent turn and falls back to truncation if the model fails or there is no
+  room for a summary.
+
+Compression is opt-in. For library callers, configure
+`ThreadSettings::memory_compression` in `Command::UpdateSettings` and submit
+each `StartTurn` to the same `ThreadHandle`. Compaction checkpoints are
+persisted in the event log, so `ThreadBuilder::resume` restores the last model
+window. Submit settings again after resuming to apply the policy to new turns.
 
 ### Load Agent Skills
 

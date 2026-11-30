@@ -78,7 +78,8 @@ impl From<EnvironmentContext> for ConversationItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelRequest {
     pub system_prompt: Option<String>,
-    /// Ordered, immutable snapshot of the thread log at the start of this call.
+    /// Ordered, immutable event snapshot. With memory compression enabled, this may
+    /// begin at a retained turn and include a `HistoryCompacted` checkpoint.
     pub events: Vec<Event>,
     /// Empty when tools are not allowed for this call.
     pub tools: Vec<ToolSpec>,

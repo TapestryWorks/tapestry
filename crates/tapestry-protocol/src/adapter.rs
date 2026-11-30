@@ -32,7 +32,9 @@ impl EventMsg {
             | Self::AssistantMessage(_) => EventCategory::Message,
             Self::ToolCallBegin(_) | Self::ToolCallEnd(_) => EventCategory::Tool,
             Self::ModelRequestStarted(_) | Self::ModelRequestCompleted(_) => EventCategory::Model,
-            Self::EnvironmentContextUpdated(_) | Self::SystemReminder(_) => EventCategory::Context,
+            Self::EnvironmentContextUpdated(_)
+            | Self::SystemReminder(_)
+            | Self::HistoryCompacted(_) => EventCategory::Context,
             Self::TokenCount(_) => EventCategory::Usage,
             Self::Warning(_) | Self::Error(_) => EventCategory::Diagnostic,
         }
@@ -48,6 +50,7 @@ impl EventMsg {
             Self::UserMessage(_) => "user_message",
             Self::EnvironmentContextUpdated(_) => "environment_context_updated",
             Self::SystemReminder(_) => "system_reminder",
+            Self::HistoryCompacted(_) => "history_compacted",
             Self::AssistantMessageStart(_) => "assistant_message_start",
             Self::AssistantMessageDelta(_) => "assistant_message_delta",
             Self::AssistantMessage(_) => "assistant_message",
@@ -225,6 +228,14 @@ mod tests {
                 EventCategory::Context,
             ),
             (
+                EventMsg::HistoryCompacted(HistoryCompactedEvent {
+                    retained_from: 7,
+                    summary: Some("previous context".into()),
+                    environment_context: Some(EnvironmentContext::Unavailable),
+                }),
+                EventCategory::Context,
+            ),
+            (
                 EventMsg::TokenCount(TokenCountEvent {
                     usage: Default::default(),
                 }),
@@ -263,6 +274,10 @@ mod tests {
                 .unwrap()
                 .to_string();
             assert_eq!(msg.type_name(), tag);
+            assert_eq!(
+                serde_json::from_value::<EventMsg>(serde_json::to_value(&msg).unwrap()).unwrap(),
+                msg
+            );
         }
     }
 

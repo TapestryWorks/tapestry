@@ -220,6 +220,11 @@ mod tests {
             EventMsg::SystemReminder(SystemReminderEvent {
                 reminder: SystemReminder::ToolLimitReached,
             }),
+            EventMsg::HistoryCompacted(tapestry_protocol::HistoryCompactedEvent {
+                retained_from: 1,
+                summary: Some("summary".into()),
+                environment_context: None,
+            }),
             EventMsg::ModelRequestStarted(ModelRequestStartedEvent {
                 iteration: 0,
                 allow_tools: true,

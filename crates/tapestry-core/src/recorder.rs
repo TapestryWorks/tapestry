@@ -86,6 +86,28 @@ impl Recorder {
         self.store.read_after(self.thread_id, 0).await
     }
 
+    /// Read only the model window after the latest persisted checkpoint.
+    pub async fn model_events(&self) -> Result<Vec<Event>, CoreError> {
+        let mut events = self
+            .store
+            .read_after(
+                self.thread_id,
+                self.projection.retained_from.saturating_sub(1),
+            )
+            .await?;
+        if let Some(latest) = events
+            .iter()
+            .rposition(|event| matches!(event.msg, EventMsg::HistoryCompacted(_)))
+        {
+            let position = events[latest].log_position;
+            events.retain(|event| {
+                !matches!(event.msg, EventMsg::HistoryCompacted(_))
+                    || event.log_position == position
+            });
+        }
+        Ok(events)
+    }
+
     pub fn projection(&self) -> &ConversationProjection {
         &self.projection
     }

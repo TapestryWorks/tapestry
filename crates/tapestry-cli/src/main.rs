@@ -1,6 +1,6 @@
 mod config;
 
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -8,8 +8,8 @@ use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use tapestry_adapter_cli::{CliEventAdapter, CliOutput};
 use tapestry_core::{
-    EventSubscription, GenaiProviderConfig, OpenAiChatModel, TapestryThread, TraceDestination,
-    TraceReporter,
+    EventSubscription, GenaiProviderConfig, MemoryCompression, MemoryCompressionMode,
+    OpenAiChatModel, TapestryThread, TraceDestination, TraceReporter,
 };
 use tapestry_protocol::{Command, EventAdapter, EventMsg, SubmissionId, ThreadSettings};
 
@@ -21,13 +21,58 @@ struct Args {
     #[arg(short, long)]
     agent: Option<String>,
 
-    /// User instruction for a single turn.
+    /// User instruction for the first turn.
+    #[arg(short, long, required_unless_present = "interactive")]
+    prompt: Option<String>,
+
+    /// Read more prompts from stdin, one per line, in the same conversation.
     #[arg(short, long)]
-    prompt: String,
+    interactive: bool,
+
+    /// How to compress retained history.
+    #[arg(long, value_enum, requires_all = ["memory_trigger_bytes", "memory_target_bytes"])]
+    memory_compression: Option<CompressionMode>,
+
+    /// Compress once retained history exceeds this many bytes.
+    #[arg(long, requires = "memory_compression")]
+    memory_trigger_bytes: Option<usize>,
+
+    /// Keep retained history strictly below this many bytes after compression.
+    #[arg(long, requires = "memory_compression")]
+    memory_target_bytes: Option<usize>,
 
     /// Export this turn's trace. Repeat to enable both destinations.
     #[arg(long, value_enum)]
     trace: Vec<TraceBackend>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CompressionMode {
+    Truncate,
+    Llm,
+}
+
+impl Args {
+    fn compression(&self) -> Result<Option<MemoryCompression>> {
+        let Some(mode) = self.memory_compression else {
+            return Ok(None);
+        };
+        let policy = MemoryCompression {
+            mode: match mode {
+                CompressionMode::Truncate => MemoryCompressionMode::Truncate,
+                CompressionMode::Llm => MemoryCompressionMode::Llm,
+            },
+            trigger_bytes: self
+                .memory_trigger_bytes
+                .context("missing memory trigger")?,
+            target_bytes: self.memory_target_bytes.context("missing memory target")?,
+        };
+        ensure!(
+            policy.is_valid(),
+            "memory compression requires 0 < --memory-target-bytes < --memory-trigger-bytes"
+        );
+        Ok(Some(policy))
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -71,7 +116,14 @@ async fn main() -> ExitCode {
 }
 
 async fn run(args: Args) -> Result<()> {
-    ensure!(!args.prompt.trim().is_empty(), "prompt must not be empty");
+    ensure!(
+        args.prompt
+            .as_ref()
+            .is_none_or(|prompt| !prompt.trim().is_empty()),
+        "prompt must not be empty"
+    );
+    let compression = args.compression()?;
+    let more_prompts = args.interactive.then(|| io::stdin().lock().lines());
     let cwd = std::env::current_dir().context("determine current working directory")?;
     let home = std::env::home_dir();
     let (provider, agent_config) = config::load(&cwd, home.as_deref(), args.agent.as_deref())?;
@@ -91,24 +143,29 @@ async fn run(args: Args) -> Result<()> {
             .context("initialize trace diagnostics")?;
         Some(TraceReporter::new(destinations)?)
     };
-    run_turn(
+    run_session(
         provider,
         agent_config,
-        args.prompt,
+        args.prompt
+            .into_iter()
+            .map(Ok)
+            .chain(more_prompts.into_iter().flatten()),
         &cwd,
         &mut io::stdout().lock(),
         reporter,
+        compression,
     )
     .await
 }
 
-async fn run_turn(
+async fn run_session(
     provider: GenaiProviderConfig,
     agent_config: config::AgentConfig,
-    prompt: String,
+    prompts: impl IntoIterator<Item = io::Result<String>>,
     cwd: &std::path::Path,
     output: &mut impl Write,
     reporter: Option<TraceReporter>,
+    memory_compression: Option<MemoryCompression>,
 ) -> Result<()> {
     let client = OpenAiChatModel::from_config(&provider).context("initialize chat model")?;
     let tools = agent_config.tools(cwd).context("register agent tools")?;
@@ -126,6 +183,7 @@ async fn run_turn(
                 settings: ThreadSettings {
                     model: Some(provider.model),
                     system_prompt: Some(agent_config.system_prompt),
+                    memory_compression,
                     ..Default::default()
                 },
             })
@@ -138,20 +196,26 @@ async fn run_turn(
             "agent did not acknowledge configuration"
         );
 
-        let turn_id = handle
-            .submit(Command::StartTurn {
-                content: prompt,
-                name: None,
-                turn_id: None,
-            })
-            .await?;
-        ensure!(
-            matches!(
-                print_events(&mut events, &mut adapter, turn_id, output).await?,
-                EventMsg::TurnComplete(_)
-            ),
-            "agent did not complete the turn"
-        );
+        for prompt in prompts {
+            let prompt = prompt.context("read prompt")?;
+            if prompt.trim().is_empty() {
+                continue;
+            }
+            let submission = handle
+                .submit(Command::StartTurn {
+                    content: prompt,
+                    name: None,
+                    turn_id: None,
+                })
+                .await?;
+            ensure!(
+                matches!(
+                    print_events(&mut events, &mut adapter, submission, output).await?,
+                    EventMsg::TurnComplete(_)
+                ),
+                "agent did not complete the turn"
+            );
+        }
         write_events(output, adapter.finish())
     }
     .await;
@@ -232,6 +296,37 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn interactive_mode_accepts_stdin_and_validates_compression_thresholds() {
+        assert!(Args::try_parse_from(["tapestry-cli"]).is_err());
+        assert!(Args::try_parse_from(["tapestry-cli", "-i"])
+            .unwrap()
+            .prompt
+            .is_none());
+        assert!(
+            Args::try_parse_from(["tapestry-cli", "-i", "--memory-compression", "llm"]).is_err()
+        );
+
+        for (trigger, target, valid) in [
+            ("1000", "500", true),
+            ("500", "500", false),
+            ("500", "0", false),
+        ] {
+            let args = Args::try_parse_from([
+                "tapestry-cli",
+                "-i",
+                "--memory-compression",
+                "llm",
+                "--memory-trigger-bytes",
+                trigger,
+                "--memory-target-bytes",
+                target,
+            ])
+            .unwrap();
+            assert_eq!(args.compression().is_ok(), valid);
+        }
+    }
+
     async fn run_against(responses: Vec<String>) -> (Result<()>, Vec<String>) {
         run_with_args(&["-a", "reviewer"], "act as a reviewer", responses).await
     }
@@ -309,13 +404,14 @@ mod tests {
 
         let (result, ()) = timeout(Duration::from_secs(10), async {
             tokio::join!(
-                run_turn(
+                run_session(
                     provider,
                     agent_config,
-                    args.prompt,
+                    [Ok(args.prompt.unwrap())],
                     cwd.path(),
                     &mut output,
-                    None
+                    None,
+                    None,
                 ),
                 serve_completion(listener, responses, expected_system_prompt, expected_tools)
             )

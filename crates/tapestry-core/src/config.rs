@@ -1,4 +1,4 @@
-use tapestry_protocol::ThreadSettings;
+use tapestry_protocol::{MemoryCompression, ThreadSettings};
 
 /// Resolved configuration for a thread session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,6 +10,7 @@ pub struct ThreadConfig {
     pub agent_name: Option<String>,
     /// Inject date/time-zone context into history at the start of each turn.
     pub include_time_context: bool,
+    pub memory_compression: Option<MemoryCompression>,
 }
 
 impl Default for ThreadConfig {
@@ -20,6 +21,7 @@ impl Default for ThreadConfig {
             max_tool_iterations: 8,
             agent_name: None,
             include_time_context: true,
+            memory_compression: None,
         }
     }
 }
@@ -37,6 +39,9 @@ impl ThreadConfig {
         }
         if let Some(name) = &settings.agent_name {
             self.agent_name = Some(name.clone());
+        }
+        if let Some(compression) = settings.memory_compression {
+            self.memory_compression = Some(compression);
         }
         if let Some(include) = settings.include_time_context {
             self.include_time_context = include;
