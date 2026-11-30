@@ -30,6 +30,8 @@ unicode-normalization = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["fs", "process", "io-util"] }
 tracing = { workspace = true }
+opentelemetry-proto = { workspace = true }
+prost = { workspace = true }
 uuid = { workspace = true }
 tapestry-protocol = { workspace = true }
 genai = { workspace = true }

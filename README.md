@@ -391,3 +391,37 @@ Relative file paths are resolved against that directory; absolute paths
 and parent traversal are supported. The working directory is not a sandbox:
 these tools use the host process's permissions. Shell timeout/cancellation kills
 the direct child, but does not guarantee termination of descendant processes.
+
+## Agent trace export
+
+With tracing enabled, Tapestry exports one OpenTelemetry trace per agent turn.
+The root span contains the thread, turn and submission IDs, finish reason and
+total token count when available. Each model request and tool call gets a
+child span with its duration and outcome. The zero-based
+`tapestry.iteration` attribute associates tool calls with their model request.
+Model spans carry token usage, and turn warnings appear as span events.
+The payload contains execution metadata only. Prompts, responses, tool
+arguments and results, and error text stay in the application.
+
+The CLI enables export with `--trace langfuse` or `--trace mlflow`. Repeat
+the flag to send the same trace to both destinations.
+
+| Destination | Environment variables |
+| --- | --- |
+| [Langfuse](https://langfuse.com/integrations/native/opentelemetry) | `LANGFUSE_HOST` (deployment or regional base URL), `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` |
+| [MLflow 3.6+ with SQL-backed storage](https://mlflow.org/docs/latest/genai/tracing/opentelemetry/ingest/) | `MLFLOW_TRACKING_URI` (tracking server base URL), `MLFLOW_EXPERIMENT_ID`, `MLFLOW_TRACKING_TOKEN` (optional bearer token) |
+
+```sh
+cargo run -p tapestry-cli -- --trace langfuse --trace mlflow -p "Investigate the build failure"
+```
+
+Authenticated export requires HTTPS for remote endpoints. HTTP is supported
+for loopback endpoints and unauthenticated MLflow.
+
+Library users can build destinations with `TraceDestination::langfuse` and
+`TraceDestination::mlflow`, create a `TraceReporter`, and install it with
+`ThreadBuilder::trace_reporter`. Exports run in the background with an independent
+concurrency limit per destination. Request failures and capacity drops emit
+`tracing` warnings while the agent continues. The CLI waits for pending exports on exit.
+Library users can call `TraceReporter::flush().await` after their producers
+have finished to drain pending exports before stopping the runtime.

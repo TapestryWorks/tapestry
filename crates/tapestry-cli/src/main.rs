@@ -5,9 +5,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{bail, ensure, Context, Result};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use tapestry_adapter_cli::{CliEventAdapter, CliOutput};
-use tapestry_core::{EventSubscription, GenaiProviderConfig, OpenAiChatModel, TapestryThread};
+use tapestry_core::{
+    EventSubscription, GenaiProviderConfig, OpenAiChatModel, TapestryThread, TraceDestination,
+    TraceReporter,
+};
 use tapestry_protocol::{Command, EventAdapter, EventMsg, SubmissionId, ThreadSettings};
 
 #[derive(Parser)]
@@ -21,6 +24,38 @@ struct Args {
     /// User instruction for a single turn.
     #[arg(short, long)]
     prompt: String,
+
+    /// Export this turn's trace. Repeat to enable both destinations.
+    #[arg(long, value_enum)]
+    trace: Vec<TraceBackend>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TraceBackend {
+    Langfuse,
+    Mlflow,
+}
+
+impl TraceBackend {
+    fn destination(self) -> Result<TraceDestination> {
+        fn required(name: &str) -> Result<String> {
+            std::env::var(name).with_context(|| format!("set {name} to enable trace export"))
+        }
+
+        let destination = match self {
+            Self::Langfuse => TraceDestination::langfuse(
+                &required("LANGFUSE_HOST")?,
+                &required("LANGFUSE_PUBLIC_KEY")?,
+                &required("LANGFUSE_SECRET_KEY")?,
+            ),
+            Self::Mlflow => TraceDestination::mlflow(
+                &required("MLFLOW_TRACKING_URI")?,
+                &required("MLFLOW_EXPERIMENT_ID")?,
+                std::env::var("MLFLOW_TRACKING_TOKEN").ok().as_deref(),
+            ),
+        };
+        destination.context("configure trace destination")
+    }
 }
 
 #[tokio::main]
@@ -40,12 +75,29 @@ async fn run(args: Args) -> Result<()> {
     let cwd = std::env::current_dir().context("determine current working directory")?;
     let home = std::env::home_dir();
     let (provider, agent_config) = config::load(&cwd, home.as_deref(), args.agent.as_deref())?;
+    let reporter = if args.trace.is_empty() {
+        None
+    } else {
+        let destinations = args
+            .trace
+            .into_iter()
+            .map(TraceBackend::destination)
+            .collect::<Result<_>>()?;
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(io::stderr)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber)
+            .context("initialize trace diagnostics")?;
+        Some(TraceReporter::new(destinations)?)
+    };
     run_turn(
         provider,
         agent_config,
         args.prompt,
         &cwd,
         &mut io::stdout().lock(),
+        reporter,
     )
     .await
 }
@@ -56,45 +108,61 @@ async fn run_turn(
     prompt: String,
     cwd: &std::path::Path,
     output: &mut impl Write,
+    reporter: Option<TraceReporter>,
 ) -> Result<()> {
     let client = OpenAiChatModel::from_config(&provider).context("initialize chat model")?;
     let tools = agent_config.tools(cwd).context("register agent tools")?;
-    let (_thread, handle) = TapestryThread::spawn(Arc::new(client), Arc::new(tools));
-    let mut events = handle.subscribe(0).await?;
-    let mut adapter = CliEventAdapter::new();
+    let mut builder = TapestryThread::builder(Arc::new(client), Arc::new(tools));
+    if let Some(reporter) = &reporter {
+        builder = builder.trace_reporter(reporter.clone());
+    }
+    let (thread, handle) = builder.spawn();
+    let result = async {
+        let mut events = handle.subscribe(0).await?;
+        let mut adapter = CliEventAdapter::new();
 
-    let configure_id = handle
-        .submit(Command::UpdateSettings {
-            settings: ThreadSettings {
-                model: Some(provider.model),
-                system_prompt: Some(agent_config.system_prompt),
-                ..Default::default()
-            },
-        })
-        .await?;
-    ensure!(
-        matches!(
-            print_events(&mut events, &mut adapter, configure_id, output).await?,
-            EventMsg::SessionConfigured(_)
-        ),
-        "agent did not acknowledge configuration"
-    );
+        let configure_id = handle
+            .submit(Command::UpdateSettings {
+                settings: ThreadSettings {
+                    model: Some(provider.model),
+                    system_prompt: Some(agent_config.system_prompt),
+                    ..Default::default()
+                },
+            })
+            .await?;
+        ensure!(
+            matches!(
+                print_events(&mut events, &mut adapter, configure_id, output).await?,
+                EventMsg::SessionConfigured(_)
+            ),
+            "agent did not acknowledge configuration"
+        );
 
-    let turn_id = handle
-        .submit(Command::StartTurn {
-            content: prompt,
-            name: None,
-            turn_id: None,
-        })
-        .await?;
-    ensure!(
-        matches!(
-            print_events(&mut events, &mut adapter, turn_id, output).await?,
-            EventMsg::TurnComplete(_)
-        ),
-        "agent did not complete the turn"
-    );
-    write_events(output, adapter.finish())
+        let turn_id = handle
+            .submit(Command::StartTurn {
+                content: prompt,
+                name: None,
+                turn_id: None,
+            })
+            .await?;
+        ensure!(
+            matches!(
+                print_events(&mut events, &mut adapter, turn_id, output).await?,
+                EventMsg::TurnComplete(_)
+            ),
+            "agent did not complete the turn"
+        );
+        write_events(output, adapter.finish())
+    }
+    .await;
+
+    if let Some(reporter) = reporter {
+        drop(handle);
+        let worker_result = thread.join().await;
+        reporter.flush().await;
+        worker_result.context("wait for agent trace submission")?;
+    }
+    result
 }
 
 async fn print_events(
@@ -142,6 +210,27 @@ mod tests {
     use super::*;
 
     const REVIEW_SKILL_BODY: &str = "Check the edge cases before approving.";
+
+    #[test]
+    fn trace_destinations_are_opt_in_and_can_be_combined() {
+        let default = Args::try_parse_from(["tapestry-cli", "-p", "hello"]).unwrap();
+        assert!(default.trace.is_empty());
+
+        let both = Args::try_parse_from([
+            "tapestry-cli",
+            "-p",
+            "hello",
+            "--trace",
+            "langfuse",
+            "--trace",
+            "mlflow",
+        ])
+        .unwrap();
+        assert!(matches!(
+            both.trace.as_slice(),
+            [TraceBackend::Langfuse, TraceBackend::Mlflow]
+        ));
+    }
 
     async fn run_against(responses: Vec<String>) -> (Result<()>, Vec<String>) {
         run_with_args(&["-a", "reviewer"], "act as a reviewer", responses).await
@@ -220,7 +309,14 @@ mod tests {
 
         let (result, ()) = timeout(Duration::from_secs(10), async {
             tokio::join!(
-                run_turn(provider, agent_config, args.prompt, cwd.path(), &mut output),
+                run_turn(
+                    provider,
+                    agent_config,
+                    args.prompt,
+                    cwd.path(),
+                    &mut output,
+                    None
+                ),
                 serve_completion(listener, responses, expected_system_prompt, expected_tools)
             )
         })

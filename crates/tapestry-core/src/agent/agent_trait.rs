@@ -6,8 +6,8 @@ use tapestry_protocol::{
     AssistantMessageDeltaEvent, AssistantMessageEvent, AssistantMessageStartEvent, Event, EventMsg,
     FinishReason, MessageId, ModelRequest, ModelRequestCompletedEvent, ModelRequestStartedEvent,
     ModelResponse, ModelStreamItem, SystemReminder, SystemReminderEvent, TokenCountEvent,
-    TokenUsage, ToolCall, ToolCallBeginEvent, ToolCallEndEvent, ToolResult, TurnCompleteEvent,
-    TurnId, WarningEvent,
+    TokenUsage, ToolCall, ToolCallBeginEvent, ToolCallEndEvent, ToolCallStatus, ToolResult,
+    TurnCompleteEvent, TurnId, WarningEvent,
 };
 
 use crate::config::ThreadConfig;
@@ -413,7 +413,16 @@ pub trait Agent: Send + Sync {
             tools: tools.map(ToolRegistry::specs).unwrap_or_default(),
             iteration,
         };
-        let output = self.reasoning(ctx, request).await?;
+        let span = ctx
+            .recorder
+            .trace_mut()
+            .map(|trace| trace.model(&ctx.config.model, iteration));
+        let output = self.reasoning(ctx, request).await;
+        if let Some((span, trace)) = span.zip(ctx.recorder.trace_mut()) {
+            let usage = output.as_ref().ok().map(|output| output.response.usage);
+            trace.finish_model(span, usage);
+        }
+        let output = output?;
         for middleware in self.middlewares() {
             middleware.after_model(&hook_ctx, &output.response).await?;
         }
@@ -461,15 +470,35 @@ pub trait Agent: Send + Sync {
                 }))
                 .await?;
 
+            let iteration = ctx.iteration();
+            let span = ctx
+                .recorder
+                .trace_mut()
+                .map(|trace| trace.tool(&call.name, call.id.as_str(), iteration));
             let started = Instant::now();
             let skipped = matches!(decision, ToolDecision::Skip(_));
             let mut result = match decision {
                 ToolDecision::Skip(result) => result,
                 ToolDecision::Continue => self.acting(&call).await,
             };
-            for middleware in self.middlewares() {
-                middleware.after_tool(&hook_ctx, &call, &mut result).await?;
+            let after_tool = async {
+                for middleware in self.middlewares() {
+                    middleware.after_tool(&hook_ctx, &call, &mut result).await?;
+                }
+                Ok::<(), CoreError>(())
             }
+            .await;
+            if let Some((span, trace)) = span.zip(ctx.recorder.trace_mut()) {
+                let outcome = match (after_tool.is_ok(), result.status, skipped) {
+                    (false, _, _) => "middleware_error",
+                    (_, ToolCallStatus::Failed, _) => "failed",
+                    (_, ToolCallStatus::NotFound, _) => "not_found",
+                    (_, ToolCallStatus::Completed, true) => "skipped",
+                    (_, ToolCallStatus::Completed, false) => "completed",
+                };
+                trace.finish_step(span, outcome);
+            }
+            after_tool?;
             result.call_id = call.id.clone();
             result.tool_name = call.name.clone();
             let duration_ms = if skipped {
