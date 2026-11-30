@@ -249,6 +249,14 @@ async fn process_submission(
 ) -> Result<(), CoreError> {
     match command {
         Command::UpdateSettings { settings } => {
+            if settings
+                .memory_compression
+                .is_some_and(|policy| !policy.is_valid())
+            {
+                return Err(CoreError::InvalidInput(
+                    "memory compression requires 0 < target_bytes < trigger_bytes".into(),
+                ));
+            }
             session.config.apply_settings(&settings);
             if !session.configured {
                 session.configured = true;
@@ -1051,6 +1059,114 @@ mod tests {
             .messages()
             .iter()
             .any(|item| matches!(item, ConversationItem::SystemReminder(_))));
+    }
+
+    #[tokio::test]
+    async fn invalid_memory_settings_are_rejected_before_configuring() {
+        use tapestry_protocol::{MemoryCompression, MemoryCompressionMode};
+
+        let mut client = Client::spawn(Arc::new(MockModelClient)).await;
+        let events = client
+            .send(Command::UpdateSettings {
+                settings: ThreadSettings {
+                    memory_compression: Some(MemoryCompression {
+                        mode: MemoryCompressionMode::Truncate,
+                        trigger_bytes: 100,
+                        target_bytes: 100,
+                    }),
+                    ..Default::default()
+                },
+            })
+            .await;
+        assert!(matches!(events.last().unwrap().msg, EventMsg::Error(_)));
+        assert!(matches!(
+            client.configure().await.last().unwrap().msg,
+            EventMsg::SessionConfigured(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn truncate_retains_recent_tool_turn_and_replays_checkpoint_after_resume() {
+        use tapestry_protocol::{MemoryCompression, MemoryCompressionMode};
+
+        let store = Arc::new(InMemoryEventStore::new());
+        let model = Arc::new(RecordingModel::default());
+        let (thread, handle) = TapestryThread::builder(model.clone(), test_tools())
+            .event_store(store.clone())
+            .spawn();
+        let thread_id = thread.thread_id();
+        let mut client = Client::new(handle).await;
+        client.configure_without_time_context().await;
+        // Configure once older data already exists to exercise existing sessions.
+        client.turn(&"obsolete".repeat(200), None).await;
+        let recent = client.turn("tool:echo", None).await;
+        let recent_history = ConversationProjection::fold(&recent).messages();
+        let recent_bytes: usize = recent_history
+            .iter()
+            .map(|item| serde_json::to_vec(item).unwrap().len())
+            .sum();
+        client
+            .settings(ThreadSettings {
+                memory_compression: Some(MemoryCompression {
+                    mode: MemoryCompressionMode::Truncate,
+                    trigger_bytes: recent_bytes + 100,
+                    target_bytes: recent_bytes + 1,
+                }),
+                ..Default::default()
+            })
+            .await;
+
+        let next = client.turn("follow-up", None).await;
+        assert_eq!(agent_text(&next), "Echo: follow-up");
+        let request = model.requests.lock().unwrap().last().unwrap().clone();
+        let history = request_history(&request);
+        assert_eq!(&history[..recent_history.len()], &recent_history);
+        assert_eq!(
+            history.last(),
+            Some(&ConversationItem::user(None, "follow-up"))
+        );
+        let checkpoint = next
+            .iter()
+            .find_map(|event| match &event.msg {
+                EventMsg::HistoryCompacted(checkpoint) => Some(checkpoint),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(checkpoint.retained_from, recent[0].log_position);
+        assert!(checkpoint.summary.is_none());
+        let log = store.read_after(thread_id, 0).await.unwrap();
+        assert!(ConversationProjection::fold(&log).messages().iter().any(
+            |item| matches!(item, ConversationItem::User { content, .. } if content.starts_with("obsolete"))
+        ));
+
+        drop(client);
+        thread.join().await.unwrap();
+        let resumed_model = Arc::new(RecordingModel::default());
+        let (_thread, handle) = TapestryThread::builder(resumed_model.clone(), test_tools())
+            .event_store(store)
+            .resume(thread_id)
+            .await
+            .unwrap();
+        let mut resumed = Client::after(handle, log.last().unwrap().log_position).await;
+        resumed.configure_without_time_context().await;
+        resumed.turn("after restart", None).await;
+        let resumed_request = resumed_model
+            .requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            resumed_request.events[0].log_position,
+            checkpoint.retained_from
+        );
+        let history = request_history(&resumed_request);
+        assert_eq!(&history[..recent_history.len()], &recent_history);
+        assert_eq!(
+            history.last(),
+            Some(&ConversationItem::user(None, "after restart"))
+        );
     }
 
     #[tokio::test]

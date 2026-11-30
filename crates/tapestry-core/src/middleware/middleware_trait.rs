@@ -19,6 +19,7 @@ pub struct HookCtx<'a> {
     pub iteration: Option<u32>,
     pub config: &'a ThreadConfig,
     reminders: Arc<ReminderQueue>,
+    memory_compaction: bool,
 }
 
 impl<'a> HookCtx<'a> {
@@ -51,11 +52,22 @@ impl<'a> HookCtx<'a> {
             iteration,
             config,
             reminders,
+            memory_compaction: false,
         }
     }
 
+    pub(crate) fn for_memory_compaction(mut self) -> Self {
+        self.memory_compaction = true;
+        self
+    }
+
+    /// Whether this model hook observes a history summary request.
+    pub fn is_memory_compaction(&self) -> bool {
+        self.memory_compaction
+    }
+
     /// Queue a system reminder. Core records it as a `SystemReminder` event at
-    /// the next safe point; the next model request delivers it.
+    /// the next safe point; the next conversation model request delivers it.
     pub fn remind(&self, reminder: SystemReminder) {
         self.reminders.push(reminder);
     }
@@ -90,7 +102,8 @@ pub trait Middleware: Send + Sync {
     }
 
     /// Observe the event snapshot of this request. Reminders written here are
-    /// appended to the snapshot and delivered by this request.
+    /// appended to the snapshot and delivered by this request. During history
+    /// compaction, reminders are deferred to the next conversation model request.
     async fn before_model(&self, _ctx: &HookCtx<'_>, _events: &[Event]) -> Result<(), CoreError> {
         Ok(())
     }

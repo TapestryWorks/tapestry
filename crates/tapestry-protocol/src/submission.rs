@@ -42,6 +42,30 @@ pub enum Command {
     Interrupt,
 }
 
+/// Strategy for reducing a thread's retained conversation history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryCompressionMode {
+    Truncate,
+    Llm,
+}
+
+/// Byte budgets for previous turns, including any rolling summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryCompression {
+    pub mode: MemoryCompressionMode,
+    /// Compress once history grows strictly beyond this size.
+    pub trigger_bytes: usize,
+    /// After compression, history must be strictly smaller than this size.
+    pub target_bytes: usize,
+}
+
+impl MemoryCompression {
+    pub fn is_valid(&self) -> bool {
+        0 < self.target_bytes && self.target_bytes < self.trigger_bytes
+    }
+}
+
 /// Mutable thread/session settings applied via [`Command::UpdateSettings`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ThreadSettings {
@@ -56,6 +80,9 @@ pub struct ThreadSettings {
     /// Inject date/time-zone context into history; threads treat `None` as enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_time_context: Option<bool>,
+    /// Enable or update the retained-history policy. Omission leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_compression: Option<MemoryCompression>,
 }
 
 #[cfg(test)]
@@ -157,6 +184,29 @@ mod tests {
     fn thread_settings_without_include_time_context_parses_to_none() {
         let s: ThreadSettings = serde_json::from_str(r#"{"model":"m"}"#).unwrap();
         assert!(s.include_time_context.is_none());
+    }
+
+    #[test]
+    fn memory_compression_settings_round_trip() {
+        for (mode, name) in [
+            (MemoryCompressionMode::Truncate, "truncate"),
+            (MemoryCompressionMode::Llm, "llm"),
+        ] {
+            let settings = ThreadSettings {
+                memory_compression: Some(MemoryCompression {
+                    mode,
+                    trigger_bytes: 500,
+                    target_bytes: 300,
+                }),
+                ..Default::default()
+            };
+            let value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(value["memory_compression"]["mode"], name);
+            assert_eq!(
+                serde_json::from_value::<ThreadSettings>(value).unwrap(),
+                settings
+            );
+        }
     }
 
     #[test]

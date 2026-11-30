@@ -29,6 +29,7 @@ pub fn event_to_item(event: &Event) -> Option<ConversationItem> {
         }
         EventMsg::Warning(_)
         | EventMsg::Error(_)
+        | EventMsg::HistoryCompacted(_)
         | EventMsg::SessionConfigured(_)
         | EventMsg::TurnStarted(_)
         | EventMsg::AssistantMessageStart(_)
@@ -48,6 +49,7 @@ pub struct ConversationProjection {
     /// Reminders no completed model request has consumed yet.
     reminders: Vec<SystemReminder>,
     open_turn: Option<TurnId>,
+    pub(crate) retained_from: u64,
 }
 
 impl ConversationProjection {
@@ -87,6 +89,9 @@ impl ConversationProjection {
                 self.open_turn = event.turn_id;
             }
             EventMsg::TurnComplete(_) => self.open_turn = None,
+            EventMsg::HistoryCompacted(checkpoint) => {
+                self.retained_from = checkpoint.retained_from;
+            }
             EventMsg::TurnAborted(_) => self.close_turn(),
             EventMsg::Error(_) if event.turn_id.is_some() => self.close_turn(),
             EventMsg::ModelRequestCompleted(_) => self.reminders.clear(),
@@ -144,7 +149,7 @@ fn fill_missing_tool_results(items: &mut Vec<ConversationItem>) {
 pub trait Formatter: Send + Sync {
     /// Fold events into conversation items, repairing unfinished turns.
     fn events_to_items(&self, events: &[Event]) -> Vec<ConversationItem> {
-        ConversationProjection::fold(events).messages()
+        crate::memory::model_items(events)
     }
 
     /// Convert conversation items into genai chat messages, in order.

@@ -13,7 +13,7 @@ Tapestry is a composable Rust framework for building cross-platform AI agents. T
 | `tapestry-adapter-agui` | — | Maps Tapestry events to the AG-UI 1.0 event schema |
 | `tapestry-adapter-a2a` | — | Maps Tapestry events to the A2A 1.0 streaming response schema |
 | `tapestry-adapter-cli` | — | Filters and renders Tapestry events as human-readable command-line text (tool calls, tool results and assistant messages only) |
-| `tapestry-cli` | `codex-cli` | Loads model settings and an optional agent from YAML (default system prompt `You are a helpful assistant.`), submits one turn, and prints tool calls, tool results and assistant messages as text lines (via `tapestry-adapter-cli`) |
+| `tapestry-cli` | `codex-cli` | Loads model settings and an optional agent from YAML (default system prompt `You are a helpful assistant.`), submits turns from a prompt or interactive stdin, and prints tool calls, tool results and assistant messages as text lines (via `tapestry-adapter-cli`) |
 | `tapestry-server` | — | Axum HTTP entry point for native event streams and A2A 1.0 text-message routes. Starts one Core thread per message and keeps an in-memory snapshot for A2A task operations. |
 
 Future crates (not in scope for ALGO-14):
@@ -104,7 +104,7 @@ Repair happens only in the projection (no compensating events): when a turn is c
 | config / session settings | `tapestry-core::config` + `ThreadSettings` | Sparse overrides |
 | tool execution | `tapestry-core::tool`, `tapestry-core::builtin_tools`, `tapestry-protocol::tool` | `Tool` trait, `ToolRegistry`; `ToolSpec`, `ToolCall`, `ToolResult` (protocol) |
 
-`formatter::Formatter` provides default event-stream folding (`events_to_items`) into `ConversationItem`s via `ConversationProjection`, then default conversion into `genai::chat::ChatMessage`s; `format` invokes the two stages in order. Implementors can override either stage. The default message view maps every projected item in order, with no position-based reminder filtering. Unfinished tool calls are repaired when a turn ends; the synthetic results are appended to the items, ahead of the pending reminders. `OpenAiFormatter` uses these defaults. Shared text rendering helpers live in `formatter::utils`; `formatter::prompt` remains a compatibility re-export. `ModelRequest.events` is a complete ordered snapshot read from the event store after `ModelRequestStarted` and every reminder queued for this request have been appended. `GenaiModelClient` owns an `Arc<dyn Formatter>` and uses it for both streaming and non-streaming requests; OpenAI Chat and Responses models expose `with_formatter` and default to `OpenAiFormatter`. The public `model_request_to_chat_request` helper uses that default strategy. `model::chat_model` and `model::response_model` each group a trait with its mock and a concrete OpenAI client. `OpenAiChatModel` pins Chat Completions; `OpenAiResponseModel` pins the Responses API and sends the local event snapshot on each request. The traits share the normalized protocol types and `ModelStream`. `AgentLoop` uses `ChatModel`; the response interface is not wired into the agent loop. `ModelClient` and `MockModelClient` remain compatibility aliases for `ChatModel` and `MockChatModel`.
+`formatter::Formatter` provides default event-stream folding (`events_to_items`) into `ConversationItem`s via `ConversationProjection`, then default conversion into `genai::chat::ChatMessage`s; `format` invokes the two stages in order. Implementors can override either stage. The default message view maps every projected item in order, with no position-based reminder filtering. Unfinished tool calls are repaired when a turn ends; the synthetic results are appended to the items, ahead of the pending reminders. `OpenAiFormatter` uses these defaults. Shared text rendering helpers live in `formatter::utils`; `formatter::prompt` remains a compatibility re-export. `ModelRequest.events` is an ordered snapshot of the model window read from the event store after `ModelRequestStarted` and every reminder queued for this request have been appended. `GenaiModelClient` owns an `Arc<dyn Formatter>` and uses it for both streaming and non-streaming requests; OpenAI Chat and Responses models expose `with_formatter` and default to `OpenAiFormatter`. The public `model_request_to_chat_request` helper uses that default strategy. `model::chat_model` and `model::response_model` each group a trait with its mock and a concrete OpenAI client. `OpenAiChatModel` pins Chat Completions; `OpenAiResponseModel` pins the Responses API and sends the local event snapshot on each request. The traits share the normalized protocol types and `ModelStream`. `AgentLoop` uses `ChatModel`; the response interface is not wired into the agent loop. `ModelClient` and `MockModelClient` remain compatibility aliases for `ChatModel` and `MockChatModel`.
 
 ### Protocol layers
 
@@ -228,7 +228,7 @@ when resuming a thread.
 
 ### History and names
 
-History (`User{name}`, `Assistant{content, tool_calls}`, `ToolResult`, `EnvironmentContext`, `SystemReminder`) is the `ConversationProjection` of the event log and persists across turns; unconsumed reminders are appended last. `ModelRequest` carries `system_prompt`, the complete ordered `events` snapshot, `tools` (empty when tools are disallowed) and `iteration`.
+History (`User{name}`, `Assistant{content, tool_calls}`, `ToolResult`, `EnvironmentContext`, `SystemReminder`) is the `ConversationProjection` of the event log and persists across turns; unconsumed reminders are appended last. `ModelRequest` carries `system_prompt`, the ordered model-window `events` snapshot, `tools` (empty when tools are disallowed) and `iteration`.
 
 - `Command::StartTurn.name` becomes `User.name`; it must be non-empty and contain no line breaks, otherwise the thread emits `Error` and history is unchanged.
 - Adapters render user messages with `prompt::render_user` as `"{name}: {content}"` (a text prefix, not a provider `name` field); consecutive user messages are not merged.
@@ -368,3 +368,28 @@ Unix opens use `O_NONBLOCK` to prevent FIFO replacement races from blocking.
 Shell captures bounded stdout/stderr and
 applies a timeout, with direct-child kill-on-drop. Descendant process isolation
 is not provided.
+
+### Model history compaction
+
+The thread stores complete turns in the event log. With `MemoryCompression`
+configured, the agent measures completed turns and any previous summary at a
+model request boundary. When the trigger is exceeded, it chooses a suffix of
+whole completed turns and records a `HistoryCompacted` context event. The
+checkpoint contains the retained log position, an optional rolling summary,
+and the most recent environment snapshot that was evicted. LLM compaction
+processes older history in order, with up to 16 KiB of message text per
+request and a shared 30-second deadline for model calls. Large items may
+span multiple batches. Each batch uses the running summary from the prior
+batch and exposes no tools. If a batch fails, the checkpoint keeps recent
+whole turns and any previous checkpoint summary that fits.
+
+The model middleware hooks observe each summary batch.
+`HookCtx::is_memory_compaction()` identifies these calls. Hook reminders
+queued during compaction reach the next conversation request. Summary
+batches have separate `agent.memory.summarize` trace spans and do not
+advance the conversation's tool iteration counter.
+
+Later model snapshots start at the checkpoint's retained log position.
+The default formatter puts the summary and environment baseline before the
+retained events. The current turn and pending reminders follow the usual
+projection rules. Raw event replay continues to include the original turns.
