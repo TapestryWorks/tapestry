@@ -35,10 +35,6 @@ struct Args {
     #[arg(long, default_value = "You are a helpful assistant.")]
     system_prompt: String,
 
-    /// Automatically extract and use personal memory in each conversation.
-    #[arg(long)]
-    personal_memory: bool,
-
     /// Use the deterministic mock model without API credentials.
     #[arg(long)]
     mock: bool,
@@ -87,7 +83,6 @@ async fn main() -> Result<()> {
                 args.model
             }),
             system_prompt: Some(args.system_prompt),
-            personal_memory: args.personal_memory.then_some(true),
             ..Default::default()
         },
         base_url,
@@ -105,4 +100,17 @@ async fn main() -> Result<()> {
     })
     .await
     .context("serve HTTP requests")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_turn_server_does_not_offer_personal_memory_flag() {
+        let result = Args::try_parse_from(["tapestry-server", "--personal-memory"]);
+        assert!(
+            matches!(result, Err(error) if error.kind() == clap::error::ErrorKind::UnknownArgument)
+        );
+    }
 }

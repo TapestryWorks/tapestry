@@ -788,17 +788,17 @@ mod tests {
                 let previous = input["existing_personal_memory"].as_array().unwrap();
                 let memories = match text {
                     "今后请用普通话回复" => json!([
-                        {"key": "reply_language", "kind": "preference", "value": "普通话", "evidence": text},
-                        {"key": "hobby", "kind": "interest", "value": "帆船", "evidence": "我喜欢帆船"}
+                        {"key": "reply_language", "kind": "preference", "value": text},
+                        {"key": "hobby", "kind": "interest", "value": "我喜欢帆船"}
                     ]),
                     "有空我长期关注 Rust" => json!([
-                        {"key": "rust", "kind": "interest", "value": "长期关注 Rust", "evidence": "长期关注 Rust"}
+                        {"key": "rust", "kind": "interest", "value": "长期关注 Rust"}
                     ]),
                     "改用粤语回复" => {
                         assert_eq!(previous[0]["key"], "rust");
-                        assert_eq!(previous[1]["value"], "普通话");
+                        assert_eq!(previous[1]["value"], "今后请用普通话回复");
                         json!([
-                            {"key": "reply_language", "kind": "preference", "value": "粤语", "evidence": text}
+                            {"key": "reply_language", "kind": "preference", "value": text}
                         ])
                     }
                     "提取服务故障" => return Err(CoreError::Model("unavailable".into())),
@@ -864,6 +864,7 @@ mod tests {
             .find(|event| matches!(event.msg, EventMsg::UserMessage(_)))
             .unwrap();
         assert_eq!(first.memories.len(), 1);
+        assert_eq!(first.memories[0].value, original);
         assert_eq!(first.memories[0].source_log_position, source.log_position);
         assert!(agent_text(&events).contains("普通话"));
         assert!(!events

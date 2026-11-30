@@ -197,12 +197,17 @@ preference. A later correction updates the same memory key. The next reply can
 use the updated memory, including after history compaction.
 
 Enable it in the Rust API with `ThreadSettings { personal_memory: Some(true),
-..Default::default() }` in `Command::UpdateSettings`, or use
-`tapestry-server --personal-memory`. The feature is off by default. Each
-eligible turn makes one extra request to the configured, tool-capable model.
+..Default::default() }` in `Command::UpdateSettings`. The feature is off by
+default. Each eligible turn makes one extra request to the configured,
+tool-capable model. New memory values are verbatim excerpts from the user
+message. The default formatter includes up to 4 KiB of personal-memory text
+per conversation request, independently of the history compression budget.
+
 Memory belongs to one thread and speaker name. To recover it after a process
 restart, use a durable `EventStore`, resume the same thread, and reapply the
-setting. The CLI and server commands use the default in-memory store.
+setting. The interactive CLI uses the default in-memory store. The HTTP server
+creates a fresh thread per request, so cross-turn personal memory is available
+through the interactive CLI and the Rust thread API.
 
 ### Load Agent Skills
 
