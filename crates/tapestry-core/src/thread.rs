@@ -270,16 +270,20 @@ async fn process_submission(
                     "memory compression requires 0 < target_bytes < trigger_bytes".into(),
                 ));
             }
-            session.config.apply_settings(&settings);
-            if !session.configured {
-                session.configured = true;
+            if session.configured {
+                session.config.apply_settings(&settings);
+            } else {
+                let mut config = session.config.clone();
+                config.apply_settings(&settings);
                 let thread_id = recorder.thread_id();
                 recorder
                     .record(EventMsg::SessionConfigured(SessionConfiguredEvent {
                         thread_id,
-                        model: session.config.model.clone(),
+                        model: config.model.clone(),
                     }))
                     .await?;
+                session.config = config;
+                session.configured = true;
             }
         }
         Command::Interrupt => {
@@ -581,6 +585,43 @@ mod tests {
             .iter()
             .any(|e| matches!(e.msg, EventMsg::SessionConfigured(_))));
         assert_eq!(agent_text(&events), "sys");
+    }
+
+    #[tokio::test]
+    async fn first_settings_can_be_retried_after_the_confirmation_write_fails() {
+        let store = Arc::new(FlakyStore::default());
+        store.fail_once_after(0);
+        let (_thread, handle) = TapestryThread::builder(Arc::new(PromptEcho), test_tools())
+            .event_store(store)
+            .spawn();
+        let mut client = Client::new(handle).await;
+        let first = client
+            .send(Command::UpdateSettings {
+                settings: ThreadSettings {
+                    model: Some("uncommitted-model".into()),
+                    system_prompt: Some("uncommitted prompt".into()),
+                    ..Default::default()
+                },
+            })
+            .await;
+        assert!(
+            matches!(&first[0].msg, EventMsg::Error(error) if error.message.contains("disk full"))
+        );
+        assert!(matches!(
+            &client.turn("early", None).await[0].msg,
+            EventMsg::Error(_)
+        ));
+
+        let retry = client
+            .send(Command::UpdateSettings {
+                settings: ThreadSettings::default(),
+            })
+            .await;
+        assert!(matches!(
+            &retry[0].msg,
+            EventMsg::SessionConfigured(event) if event.model == ThreadConfig::default().model
+        ));
+        assert!(agent_text(&client.turn("after retry", None).await).is_empty());
     }
 
     #[tokio::test]

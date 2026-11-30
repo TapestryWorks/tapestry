@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use caseless::{default_case_fold_str, Caseless};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tapestry_protocol::{Event, EventMsg, ThreadId, ToolCall, ToolResult, ToolSpec, TurnId};
@@ -47,7 +48,7 @@ impl RecallHistoryTool {
     }
 
     async fn search(&self, query: &str, limit: usize) -> Result<Vec<Match>, CoreError> {
-        let query = query.to_lowercase();
+        let query = default_case_fold_str(query);
         let mut before = self.before;
         let mut matches = Vec::new();
         while before > 1 {
@@ -96,12 +97,15 @@ fn history_match(event: &Event, query: &str) -> Option<Match> {
 }
 
 fn matched_excerpt(text: &str, query: &str) -> Option<String> {
-    let matched_byte = text.to_lowercase().find(query)?;
-    // Locate the original character even when lowercasing changes its byte length.
-    let mut lowercase_bytes = 0;
+    let matched_byte = default_case_fold_str(text).find(query)?;
+    // Case folding can change the number of bytes emitted for each character.
+    let mut folded_bytes = 0;
     let match_index = text.chars().position(|character| {
-        lowercase_bytes += character.to_lowercase().map(char::len_utf8).sum::<usize>();
-        lowercase_bytes > matched_byte
+        folded_bytes += std::iter::once(character)
+            .default_case_fold()
+            .map(char::len_utf8)
+            .sum::<usize>();
+        folded_bytes > matched_byte
     })?;
     let start = match_index.saturating_sub(96);
     let mut characters = text.chars().skip(start);
@@ -232,6 +236,30 @@ mod tests {
         let empty = recall.execute(&query(json!({"query": "absent"}))).await;
         assert_eq!(empty.status, ToolCallStatus::Completed);
         assert_eq!(empty.output, r#"{"matches":[]}"#);
+    }
+
+    #[tokio::test]
+    async fn recall_folds_unicode_case_and_keeps_original_excerpt() {
+        let store = Arc::new(InMemoryEventStore::new());
+        let thread = ThreadId::new();
+        let content = format!("{} ΟΣ Straße {}", "ﬃ".repeat(700), "乙".repeat(700));
+        store
+            .append(
+                thread,
+                event(EventMsg::UserMessage(UserMessageEvent {
+                    content,
+                    name: None,
+                })),
+            )
+            .await
+            .unwrap();
+        let recall = RecallHistoryTool::new(store, thread, 2);
+        let result = recall.execute(&query(json!({"query": "οσ STRASSE"}))).await;
+        assert_eq!(result.status, ToolCallStatus::Completed);
+        let output: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+        let excerpt = output["matches"][0]["excerpt"].as_str().unwrap();
+        assert!(excerpt.contains("ΟΣ Straße"));
+        assert_eq!(excerpt.chars().count(), EXCERPT_CHARS + 2);
     }
 
     #[tokio::test]

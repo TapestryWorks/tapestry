@@ -105,7 +105,7 @@ let (thread, handle) = TapestryThread::builder(model, tools)
 let thread_id = handle.thread_id(); // Keep this ID to resume after restart.
 ```
 
-On restart, reopen the same file and call `resume(thread_id).await?` in place of `spawn()`. Run one thread worker per thread ID so its live projection stays in sync with the log.
+On restart, reopen the same file and call `resume(thread_id).await?` in place of `spawn()`. Run one thread worker per thread ID so its live projection stays in sync with the log. Pass a filesystem path to `SqliteEventStore::open`. On Unix, new files grant access only to their owner. Reopening an existing file preserves its permissions.
 
 `with_history_recall()` exposes the built-in `recall_history` tool. It searches the active thread's event store up to the start of the current turn, including events outside the compacted model window. It matches literal text case-insensitively in user and final assistant messages, tool names and arguments, and tool result output. Prior recall calls and results are skipped to avoid rediscovering cached copies. Results contain the role, an excerpt around the match, the log position, turn ID and timestamp. They are returned newest first. The optional `limit` defaults to 10 and accepts 1–50.
 
@@ -339,7 +339,7 @@ sequenceDiagram
 
 ### Commands (`Command`)
 
-- `UpdateSettings` — apply sparse overrides (`model`, `system_prompt`, `max_tool_iterations`, `agent_name`, `include_time_context`); the only way to configure a thread. Only the first one emits `SessionConfigured`; later ones emit no confirmation event, so use `EventSubscription::collect_events_for` only for the first.
+- `UpdateSettings` applies sparse overrides (`model`, `system_prompt`, `max_tool_iterations`, `agent_name`, `include_time_context`). The first successful update configures the thread and emits `SessionConfigured`. If recording that event fails, retry `UpdateSettings` to configure the thread. Updates after configuration emit no confirmation event.
 - `StartTurn` — run one user turn (`content`, optional `name`, optional `turn_id`)
 - `Interrupt` — abort the in-flight turn (`TurnAborted` with reason `interrupted`)
 

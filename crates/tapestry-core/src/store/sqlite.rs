@@ -31,11 +31,41 @@ fn store_error(error: impl std::fmt::Display) -> CoreError {
     CoreError::EventStore(error.to_string())
 }
 
+#[cfg(unix)]
+fn create_private_database_file(path: &Path) -> Result<(), CoreError> {
+    use std::fs::OpenOptions;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if path.as_os_str().is_empty() || path.as_os_str() == ":memory:" {
+        return Ok(());
+    }
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(store_error(error)),
+    }
+}
+
 impl SqliteEventStore {
     /// Open or create a database file in an existing directory.
+    /// On Unix, new database files are accessible only to their owner.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
-        let path = path.as_ref().to_owned();
+        let path = path.as_ref();
+        // The bundled SQLite enables URI parsing for names that start with `file:`.
+        let path = if path.as_os_str().as_encoded_bytes().starts_with(b"file:") {
+            Path::new(".").join(path)
+        } else {
+            path.to_owned()
+        };
         let connection = spawn_blocking(move || {
+            #[cfg(unix)]
+            create_private_database_file(&path)?;
             let connection = Connection::open(path).map_err(store_error)?;
             connection
                 .busy_timeout(Duration::from_secs(5))
@@ -146,6 +176,8 @@ impl EventStore for SqliteEventStore {
                 msg: event.msg,
             };
             let json = serde_json::to_string(&event).map_err(store_error)?;
+            // Reject payloads that serialization accepts but replay cannot decode.
+            serde_json::from_str::<Event>(&json).map_err(store_error)?;
             transaction
                 .execute(
                     "INSERT INTO tapestry_events (thread_id, log_position, event_json)
@@ -245,7 +277,9 @@ impl SubscriptionSource for SqliteSubscription {
 
 #[cfg(test)]
 mod tests {
-    use tapestry_protocol::{EventMsg, SubmissionId, TurnId, UserMessageEvent};
+    use tapestry_protocol::{
+        EventMsg, SubmissionId, ToolCallBeginEvent, ToolCallId, TurnId, UserMessageEvent,
+    };
 
     use super::*;
 
@@ -298,6 +332,71 @@ mod tests {
         );
         assert!(store.read_before(thread, 0, 5).await.unwrap().is_empty());
         assert!(store.read_after(thread, u64::MAX).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejects_unreplayable_events_without_advancing_the_disk_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events.sqlite");
+        let store = SqliteEventStore::open(&path).await.unwrap();
+        let thread = ThreadId::new();
+        let first = store.append(thread, new_event("first")).await.unwrap();
+
+        let arguments = format!("{}0{}", "[".repeat(126), "]".repeat(126));
+        let mut invalid = new_event("unused");
+        invalid.msg = EventMsg::ToolCallBegin(ToolCallBeginEvent {
+            tool_call_id: ToolCallId::from("nested"),
+            tool_name: "echo".into(),
+            arguments: serde_json::from_str(&arguments).unwrap(),
+        });
+        let error = store.append(thread, invalid).await.unwrap_err();
+        assert!(
+            matches!(error, CoreError::EventStore(message) if message.contains("recursion limit exceeded"))
+        );
+
+        let second = store.append(thread, new_event("second")).await.unwrap();
+        assert_eq!(second.log_position, first.log_position + 1);
+        drop(store);
+        let store = SqliteEventStore::open(&path).await.unwrap();
+        assert_eq!(store.read_after(thread, 0).await.unwrap(), [first, second]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_database_is_private_and_reopening_preserves_existing_permissions() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events.sqlite");
+        let store = SqliteEventStore::open(&path).await.unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+        drop(store);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let _store = SqliteEventStore::open(&path).await.unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn treats_uri_like_filenames_as_literal_paths() {
+        let directory = tempfile::Builder::new()
+            .prefix("file:")
+            .tempdir_in(".")
+            .unwrap();
+        let path =
+            Path::new(directory.path().file_name().unwrap()).join("events.sqlite?mode=memory");
+        let thread = ThreadId::new();
+        let store = SqliteEventStore::open(&path).await.unwrap();
+        let first = store.append(thread, new_event("first")).await.unwrap();
+        drop(store);
+        let store = SqliteEventStore::open(&path).await.unwrap();
+        assert_eq!(store.read_after(thread, 0).await.unwrap(), [first]);
     }
 
     #[tokio::test]
