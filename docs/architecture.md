@@ -73,7 +73,9 @@ The event log is the single source of truth for a thread. Conversation history i
 
 ### EventStore and subscriptions
 
-`EventStore` (`tapestry-core::store`, `async_trait`, `Send + Sync`) has `append`, `read_after(thread, after_log_position)` and `subscribe(thread, after_log_position)`. Backends are pluggable; `InMemoryEventStore` is the default (cheap to clone, shared log per thread, `tokio::sync::watch` wake-ups).
+`EventStore` (`tapestry-core::store`, `async_trait`, `Send + Sync`) provides atomic appends, ordered replay, and live subscriptions per thread. `InMemoryEventStore` is the default. `SqliteEventStore` stores complete event envelopes in a local database file and commits each append with its per-thread log position. It supports replay and live follow across independently opened handles to the same file.
+
+A database adapter such as MySQL can implement `EventStore` and inject it through `ThreadBuilder::event_store`. It should allocate the log position and insert the event in one transaction, return events in ascending position for `read_after`, and replay then follow without losing entries for `subscribe`. Implementations can override `read_before` to query a limited page in descending log position order. The default implementation works with existing backends.
 
 - `EventSubscription::next()` replays stored events after the cursor, then waits for new ones; it never drops events however slow the consumer is, and any number of subscribers can read the same thread. It ends (`None`) when the store is gone.
 - `EventSubscription::collect_events_for(id)` reads until a terminal event for that submission (`TurnComplete`, `TurnAborted`, `Error`, `SessionConfigured`). The result may include other submissions' events, so correlate by `Event.id`.
@@ -88,6 +90,24 @@ Repair happens only in the projection (no compensating events): when a turn is c
 ### Resume
 
 `TapestryThread::builder(model, tools).event_store(store).resume(thread_id)` reads the log, folds the projection and continues the same thread; new events continue the log positions. Thread configuration is not persisted, so a resumed thread must receive `UpdateSettings` again before `StartTurn`.
+
+### Disk storage and history recall
+
+```rust,ignore
+use std::sync::Arc;
+use tapestry_core::{SqliteEventStore, TapestryThread};
+
+let store = Arc::new(SqliteEventStore::open("events.sqlite").await?);
+let (thread, handle) = TapestryThread::builder(model, tools)
+    .event_store(store)
+    .with_history_recall()
+    .spawn();
+let thread_id = handle.thread_id(); // Keep this ID to resume after restart.
+```
+
+On restart, reopen the same file and call `resume(thread_id).await?` in place of `spawn()`. Run one thread worker per thread ID so its live projection stays in sync with the log. Pass a filesystem path to `SqliteEventStore::open`. On Unix, new files grant access only to their owner. Reopening an existing file preserves its permissions.
+
+`with_history_recall()` exposes the built-in `recall_history` tool. It searches the active thread's event store up to the start of the current turn, including events outside the compacted model window. It matches literal text case-insensitively in user and final assistant messages, tool names and arguments, and tool result output. Prior recall calls and results are skipped to avoid rediscovering cached copies. Results contain the role, an excerpt around the match, the log position, turn ID and timestamp. They are returned newest first. The optional `limit` defaults to 10 and accepts 1–50.
 
 ## Module mapping (Codex → Tapestry)
 
@@ -319,7 +339,7 @@ sequenceDiagram
 
 ### Commands (`Command`)
 
-- `UpdateSettings` — apply sparse overrides (`model`, `system_prompt`, `max_tool_iterations`, `agent_name`, `include_time_context`); the only way to configure a thread. Only the first one emits `SessionConfigured`; later ones emit no confirmation event, so use `EventSubscription::collect_events_for` only for the first.
+- `UpdateSettings` applies sparse overrides (`model`, `system_prompt`, `max_tool_iterations`, `agent_name`, `include_time_context`). The first successful update configures the thread and emits `SessionConfigured`. If recording that event fails, retry `UpdateSettings` to configure the thread. Updates after configuration emit no confirmation event.
 - `StartTurn` — run one user turn (`content`, optional `name`, optional `turn_id`)
 - `Interrupt` — abort the in-flight turn (`TurnAborted` with reason `interrupted`)
 

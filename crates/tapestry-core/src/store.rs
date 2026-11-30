@@ -13,6 +13,9 @@ use tokio::sync::watch;
 
 use crate::error::CoreError;
 
+mod sqlite;
+pub use sqlite::SqliteEventStore;
+
 /// An event before the store assigns its position in the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEvent {
@@ -22,7 +25,8 @@ pub struct NewEvent {
     pub msg: EventMsg,
 }
 
-/// Append-only, per-thread event log.
+/// Append-only, per-thread event log. Persistent backends must allocate positions
+/// and commit events atomically, including when multiple writers share a log.
 #[async_trait]
 pub trait EventStore: Send + Sync {
     /// Append `event`, assigning the next log position (starting at 1) of `thread`.
@@ -34,6 +38,25 @@ pub trait EventStore: Send + Sync {
         thread: ThreadId,
         after_log_position: u64,
     ) -> Result<Vec<Event>, CoreError>;
+
+    /// Up to `limit` events before the exclusive cursor, newest first.
+    ///
+    /// Persistent backends can override this default to page through an index.
+    async fn read_before(
+        &self,
+        thread: ThreadId,
+        before_log_position: u64,
+        limit: usize,
+    ) -> Result<Vec<Event>, CoreError> {
+        Ok(self
+            .read_after(thread, 0)
+            .await?
+            .into_iter()
+            .rev()
+            .skip_while(|event| event.log_position >= before_log_position)
+            .take(limit)
+            .collect())
+    }
 
     /// Replay events with `log_position > after_log_position`, then follow newly appended ones.
     async fn subscribe(
@@ -172,6 +195,30 @@ impl EventStore for InMemoryEventStore {
             .get(&thread)
             .map(|log| log.after(after_log_position).to_vec())
             .unwrap_or_default())
+    }
+
+    async fn read_before(
+        &self,
+        thread: ThreadId,
+        before_log_position: u64,
+        limit: usize,
+    ) -> Result<Vec<Event>, CoreError> {
+        let threads = self
+            .inner
+            .threads
+            .read()
+            .map_err(|_| CoreError::EventStore("lock poisoned".into()))?;
+        let Some(log) = threads.get(&thread) else {
+            return Ok(Vec::new());
+        };
+        let end = usize::try_from(before_log_position.saturating_sub(1))
+            .unwrap_or(usize::MAX)
+            .min(log.events.len());
+        Ok(log.events[end.saturating_sub(limit)..end]
+            .iter()
+            .rev()
+            .cloned()
+            .collect())
     }
 
     async fn subscribe(

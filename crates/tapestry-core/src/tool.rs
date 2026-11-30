@@ -25,7 +25,7 @@ pub trait Tool: Send + Sync {
 }
 
 /// Registry of tools available to the agent loop.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
     pub(crate) skill_catalog: Option<String>,

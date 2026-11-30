@@ -21,6 +21,7 @@ path = "tests/genai_integration.rs"
 
 [dependencies]
 async-trait = { workspace = true }
+caseless = { workspace = true }
 chrono = { workspace = true }
 iana-time-zone = { workspace = true }
 serde = { workspace = true }
@@ -37,6 +38,7 @@ tapestry-protocol = { workspace = true }
 genai = { workspace = true }
 futures-util = { workspace = true }
 reqwest = { workspace = true }
+rusqlite = { workspace = true }
 rmcp = { workspace = true }
 url = { workspace = true }
 
