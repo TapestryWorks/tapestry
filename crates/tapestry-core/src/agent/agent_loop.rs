@@ -11,6 +11,7 @@ use crate::error::CoreError;
 use crate::middleware::Middleware;
 use crate::model::ModelClient;
 use crate::recorder::Recorder;
+use crate::telemetry::TraceReporter;
 use crate::tool::ToolRegistry;
 
 use super::{Agent, AgentDeps, AgentFactory, ReactAgent, TurnContext};
@@ -21,6 +22,7 @@ pub struct AgentLoop {
     deps: AgentDeps,
     clock: Arc<dyn Clock>,
     agent_factory: AgentFactory,
+    trace_reporter: Option<TraceReporter>,
 }
 
 impl AgentLoop {
@@ -36,6 +38,7 @@ impl AgentLoop {
         Self {
             deps: AgentDeps::new(model, tools),
             clock,
+            trace_reporter: None,
             agent_factory: Arc::new(|deps, config| {
                 Box::new(ReactAgent::new(deps, config.max_tool_iterations))
             }),
@@ -63,6 +66,11 @@ impl AgentLoop {
         self
     }
 
+    pub fn with_trace_reporter(mut self, reporter: TraceReporter) -> Self {
+        self.trace_reporter = Some(reporter);
+        self
+    }
+
     /// Run one turn, recording its events (and so its history) through
     /// `recorder`, whose events are stamped with `turn_id` from here on.
     ///
@@ -80,6 +88,26 @@ impl AgentLoop {
         config: &ThreadConfig,
     ) -> Result<(), CoreError> {
         recorder.set_turn(Some(turn_id));
+        if self.trace_reporter.is_some() {
+            recorder.start_trace(turn_id);
+        }
+        let result = self
+            .run_turn(recorder, turn_id, content, name, config)
+            .await;
+        if let (Some(reporter), Some(trace)) = (&self.trace_reporter, recorder.take_trace()) {
+            reporter.submit(trace, result.is_err());
+        }
+        result
+    }
+
+    async fn run_turn(
+        &self,
+        recorder: &mut Recorder,
+        turn_id: TurnId,
+        content: String,
+        name: Option<String>,
+        config: &ThreadConfig,
+    ) -> Result<(), CoreError> {
         recorder
             .record(EventMsg::TurnStarted(TurnStartedEvent {}))
             .await?;

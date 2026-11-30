@@ -17,6 +17,7 @@ pub mod recorder;
 mod reminder;
 pub mod skills;
 pub mod store;
+pub mod telemetry;
 pub mod thread;
 pub mod tool;
 
@@ -53,6 +54,7 @@ pub use model::{OpenAiChatModel, OpenAiResponseModel};
 pub use recorder::Recorder;
 pub use skills::LOAD_SKILL_TOOL_NAME;
 pub use store::{EventStore, EventSubscription, InMemoryEventStore, NewEvent, SubscriptionSource};
+pub use telemetry::{TraceDestination, TraceReporter};
 pub use thread::{TapestryThread, ThreadBuilder, ThreadHandle};
 pub use tool::{EchoTool, Tool, ToolRegistry};
 

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
+use tokio::task::{JoinError, JoinHandle};
 use tracing::{debug, warn};
 
 use tapestry_protocol::{
@@ -16,6 +17,7 @@ use crate::formatter::formatter_trait::ConversationProjection;
 use crate::model::ModelClient;
 use crate::recorder::Recorder;
 use crate::store::{EventStore, EventSubscription, InMemoryEventStore};
+use crate::telemetry::TraceReporter;
 use crate::tool::ToolRegistry;
 
 const DEFAULT_CHANNEL_CAPACITY: usize = 64;
@@ -80,6 +82,7 @@ pub struct ThreadBuilder {
     clock: Arc<dyn Clock>,
     store: Arc<dyn EventStore>,
     agent_loop: Option<AgentLoop>,
+    trace_reporter: Option<TraceReporter>,
 }
 
 impl ThreadBuilder {
@@ -96,6 +99,12 @@ impl ThreadBuilder {
 
     pub fn agent_loop(mut self, agent_loop: AgentLoop) -> Self {
         self.agent_loop = Some(agent_loop);
+        self
+    }
+
+    /// Enable tracing for this thread, including a custom agent loop if supplied.
+    pub fn trace_reporter(mut self, reporter: TraceReporter) -> Self {
+        self.trace_reporter = Some(reporter);
         self
     }
 
@@ -131,14 +140,19 @@ impl ThreadBuilder {
         let recorder =
             Recorder::with_projection(self.store, self.clock.clone(), thread_id, projection);
         let agent_loop = match self.agent_loop {
-            Some(agent_loop) => Arc::new(agent_loop),
-            None => Arc::new(AgentLoop::with_clock(self.model, self.tools, self.clock)),
+            Some(agent_loop) => agent_loop,
+            None => AgentLoop::with_clock(self.model, self.tools, self.clock),
         };
-        tokio::spawn(run_thread_loop(submission_rx, recorder, agent_loop));
+        let agent_loop = match self.trace_reporter {
+            Some(reporter) => agent_loop.with_trace_reporter(reporter),
+            None => agent_loop,
+        };
+        let worker = tokio::spawn(run_thread_loop(submission_rx, recorder, agent_loop));
 
         let thread = TapestryThread {
             thread_id,
             handle: handle.clone(),
+            worker,
         };
         (thread, handle)
     }
@@ -148,6 +162,7 @@ impl ThreadBuilder {
 pub struct TapestryThread {
     thread_id: ThreadId,
     handle: ThreadHandle,
+    worker: JoinHandle<()>,
 }
 
 impl TapestryThread {
@@ -158,6 +173,7 @@ impl TapestryThread {
             clock: Arc::new(SystemClock),
             store: Arc::new(InMemoryEventStore::new()),
             agent_loop: None,
+            trace_reporter: None,
         }
     }
 
@@ -177,6 +193,13 @@ impl TapestryThread {
         self.thread_id
     }
 
+    /// Wait for queued submissions to finish after closing the submission channel.
+    /// Drop all external `ThreadHandle` clones before calling.
+    pub async fn join(self) -> Result<(), JoinError> {
+        drop(self.handle);
+        self.worker.await
+    }
+
     pub fn handle(&self) -> ThreadHandle {
         self.handle.clone()
     }
@@ -185,7 +208,7 @@ impl TapestryThread {
 async fn run_thread_loop(
     mut submission_rx: mpsc::Receiver<Submission>,
     mut recorder: Recorder,
-    agent_loop: Arc<AgentLoop>,
+    agent_loop: AgentLoop,
 ) {
     let mut session = Session::default();
 
@@ -193,13 +216,8 @@ async fn run_thread_loop(
         debug!(submission_id = %submission.id, "processing submission");
         recorder.begin_submission(submission.id);
 
-        let result = process_submission(
-            agent_loop.as_ref(),
-            &mut session,
-            &mut recorder,
-            submission.command,
-        )
-        .await;
+        let result =
+            process_submission(&agent_loop, &mut session, &mut recorder, submission.command).await;
 
         match result {
             Ok(()) => {}

@@ -8,6 +8,7 @@ use crate::clock::Clock;
 use crate::error::CoreError;
 use crate::formatter::formatter_trait::ConversationProjection;
 use crate::store::{EventStore, NewEvent};
+use crate::telemetry::TurnTrace;
 
 /// Records a thread's events and keeps its history projection current.
 ///
@@ -20,6 +21,7 @@ pub struct Recorder {
     projection: ConversationProjection,
     submission_id: SubmissionId,
     turn_id: Option<TurnId>,
+    trace: Option<TurnTrace>,
 }
 
 impl Recorder {
@@ -41,6 +43,7 @@ impl Recorder {
             projection,
             submission_id: SubmissionId::new(),
             turn_id: None,
+            trace: None,
         }
     }
 
@@ -60,6 +63,18 @@ impl Recorder {
 
     pub fn turn_id(&self) -> Option<TurnId> {
         self.turn_id
+    }
+
+    pub(crate) fn start_trace(&mut self, turn_id: TurnId) {
+        self.trace = Some(TurnTrace::new(self.thread_id, turn_id, self.submission_id));
+    }
+
+    pub(crate) fn trace_mut(&mut self) -> Option<&mut TurnTrace> {
+        self.trace.as_mut()
+    }
+
+    pub(crate) fn take_trace(&mut self) -> Option<TurnTrace> {
+        self.trace.take()
     }
 
     pub fn messages(&self) -> Vec<ConversationItem> {
@@ -91,6 +106,9 @@ impl Recorder {
             )
             .await?;
         self.projection.apply(&event);
+        if let Some(trace) = self.trace_mut() {
+            trace.observe(&event.msg);
+        }
         Ok(event)
     }
 }
