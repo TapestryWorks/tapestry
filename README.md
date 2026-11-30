@@ -15,6 +15,7 @@ This repository contains the first-version agent kernel inspired by [OpenAI Code
 | [`tapestry-adapter-agui`](crates/tapestry-adapter-agui) | Tapestry event stream to AG-UI 1.0 events |
 | [`tapestry-adapter-a2a`](crates/tapestry-adapter-a2a) | Tapestry event stream to A2A 1.0 streaming responses |
 | [`tapestry-cli`](crates/tapestry-cli) | Run one agent turn and stream its events in the terminal |
+| [`tapestry-server`](crates/tapestry-server) | Serve an agent over native Tapestry HTTP/SSE or A2A 1.0 HTTP+JSON |
 
 ## Pre-commit formatting
 
@@ -42,6 +43,54 @@ run `git config --local --unset core.hooksPath` before `pre-commit install`.
 cargo test --workspace
 cargo test -p tapestry-core
 ```
+
+### Serve an agent over HTTP
+
+Start both protocols with the mock model to try the API without credentials.
+
+```sh
+cargo run -p tapestry-server -- --mock --protocol msg,a2a
+```
+
+The server defaults to `127.0.0.1:8000` and the `msg` protocol. Pass
+`--protocol a2a` for A2A only. Use `--bind` to select a listener and
+`--base-url` to advertise a public A2A URL when running behind a reverse proxy.
+For a real model, omit `--mock`, set the provider API-key environment variable
+(e.g. `OPENAI_API_KEY`), and pass `--model` if you want a model other than
+`gpt-4o-mini`. Use `--model-endpoint` for an OpenAI-compatible base URL and
+`--system-prompt` to configure the agent's instructions.
+
+| Protocol | Route | Response |
+|----------|-------|----------|
+| Always available | `GET /healthz` | JSON liveness check |
+| `msg` | `POST /msg` | SSE containing native `Event` objects for a `start_turn` command |
+| `a2a` | `GET /.well-known/agent-card.json` | A2A Agent Card |
+| `a2a` | `POST /message:stream` | SSE containing A2A `StreamResponse` objects |
+| `a2a` | `POST /message:send` | Waits for completion and returns the final A2A task and artifacts |
+
+Native Tapestry request:
+
+```sh
+curl -N http://127.0.0.1:8000/msg \
+  -H 'Content-Type: application/json' \
+  -d '{"type":"start_turn","content":"Hello"}'
+```
+
+A2A 1.0 request:
+
+```sh
+curl -N http://127.0.0.1:8000/message:stream \
+  -H 'Content-Type: application/a2a+json' \
+  -H 'A2A-Version: 1.0' \
+  -d '{"message":{"messageId":"request-1","role":"ROLE_USER","parts":[{"text":"Hello"}]}}'
+```
+
+Each request starts an independent turn. The A2A endpoints accept text messages
+for new contexts. Task polling, cancellation, and session continuation are outside
+the current interface. The standalone binary starts with an empty tool registry
+and binds to loopback by default. For shared deployments, put it behind a proxy
+that handles authorization. Rust applications can mount `tapestry_server::router`
+in an Axum app with their own `ModelClient` and `ToolRegistry`.
 
 ### Run an agent from the command line
 
