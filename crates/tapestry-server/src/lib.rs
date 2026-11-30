@@ -1,6 +1,7 @@
 //! HTTP entry points for a Tapestry agent.
 
 mod a2a;
+mod tasks;
 mod turn;
 
 use std::{convert::Infallible, sync::Arc};
@@ -39,11 +40,17 @@ pub struct ServerConfig {
     pub base_url: Url,
 }
 
+/// Set this request extension from trusted authentication middleware to scope
+/// A2A task operations to a verified caller.
+#[derive(Clone, PartialEq, Eq)]
+pub struct A2aTaskPrincipal(pub String);
+
 #[derive(Clone)]
 struct ServerState {
     config: ServerConfig,
     model: Arc<dyn ModelClient>,
     tools: Arc<ToolRegistry>,
+    tasks: Arc<tasks::TaskStore>,
 }
 
 /// Build an Axum router hosting the selected protocols.
@@ -63,6 +70,7 @@ pub fn router(
         config,
         model,
         tools,
+        tasks: Arc::new(tasks::TaskStore::default()),
     })
 }
 

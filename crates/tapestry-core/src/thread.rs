@@ -193,6 +193,11 @@ impl TapestryThread {
         self.thread_id
     }
 
+    /// Obtain a handle that can abort the worker, including an in-flight submission.
+    pub fn abort_handle(&self) -> tokio::task::AbortHandle {
+        self.worker.abort_handle()
+    }
+
     /// Wait for queued submissions to finish after closing the submission channel.
     /// Drop all external `ThreadHandle` clones before calling.
     pub async fn join(self) -> Result<(), JoinError> {

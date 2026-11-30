@@ -1,17 +1,23 @@
+use std::sync::Arc;
+
 use axum::{
-    extract::{rejection::JsonRejection, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    extract::{rejection::JsonRejection, Path, Query, State},
+    http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
-use futures_util::{stream, Stream, StreamExt};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tapestry_adapter_a2a::{A2aAdapter, Artifact, StreamResponse, Task};
-use tapestry_protocol::{Command, EventAdapter, EventMsg};
+use tapestry_adapter_a2a::TaskState;
+use tapestry_protocol::{Command, TurnId};
 
-use crate::{sse, turn::Turn, ApiError, ServerState};
+use crate::{
+    sse,
+    tasks::{CancelOnDrop, TaskListOptions, TaskSubscription, TrackedTask},
+    A2aTaskPrincipal, ApiError, ServerState,
+};
 
 const VERSION: &str = "1.0";
 const MEDIA_TYPE: &str = "application/a2a+json";
@@ -21,6 +27,8 @@ pub(crate) fn routes() -> Router<ServerState> {
         .route("/.well-known/agent-card.json", get(card))
         .route("/message:send", post(send_message))
         .route("/message:stream", post(stream_message))
+        .route("/tasks", get(list_tasks))
+        .route("/tasks/{id}", get(get_task).post(task_action))
 }
 
 async fn card(State(state): State<ServerState>) -> impl IntoResponse {
@@ -83,23 +91,40 @@ struct TextPart {
     text: String,
     #[serde(rename = "metadata")]
     _metadata: Option<serde_json::Value>,
+    #[serde(rename = "filename")]
+    _filename: Option<String>,
+    #[serde(rename = "mediaType")]
+    media_type: Option<String>,
 }
 
-async fn start(
-    state: ServerState,
-    headers: HeaderMap,
-    request: Result<Json<SendRequest>, JsonRejection>,
-    streaming: bool,
-) -> Result<Turn, A2aError> {
+fn check_version(headers: &HeaderMap, uri: &Uri) -> Result<(), A2aError> {
     let mut versions = headers.get_all("a2a-version").iter();
-    if !versions.next().is_some_and(|version| version == VERSION) || versions.next().is_some() {
+    let header = versions.next();
+    let mut params = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .filter(|(name, _)| name.eq_ignore_ascii_case("a2a-version"))
+        .map(|(_, version)| version);
+    let query = params.next();
+    let valid = match (header, query.as_deref()) {
+        (Some(header), None) => header == VERSION,
+        (None, Some(query)) => query == VERSION,
+        (Some(header), Some(query)) => header == VERSION && query == VERSION,
+        (None, None) => false,
+    };
+    if !valid || versions.next().is_some() || params.next().is_some() {
         return Err(A2aError::protocol(
             StatusCode::BAD_REQUEST,
             "unsupported A2A version; use 1.0",
             "VERSION_NOT_SUPPORTED",
         ));
     }
+    Ok(())
+}
 
+async fn start(
+    state: ServerState,
+    request: Result<Json<SendRequest>, JsonRejection>,
+    owner: Option<A2aTaskPrincipal>,
+) -> Result<(Arc<TrackedTask>, TaskSubscription, bool), A2aError> {
     let Json(request) = request.map_err(|rejection| {
         if rejection.status() == StatusCode::UNPROCESSABLE_ENTITY {
             ApiError::bad_request(rejection.body_text())
@@ -109,12 +134,9 @@ async fn start(
     })?;
     let message = request.message;
     let UserRole::User = message.role;
-    if message.task_id.is_some() {
-        return Err(A2aError::protocol(
-            StatusCode::NOT_FOUND,
-            "unknown task",
-            "TASK_NOT_FOUND",
-        ));
+    if let Some(id) = message.task_id.as_deref() {
+        find_task(&state, id, owner.as_ref())?;
+        return Err(A2aError::unsupported("follow-up messages are unavailable"));
     }
     if request.tenant.is_some() || message.context_id.is_some() {
         return Err(A2aError::unsupported(
@@ -132,17 +154,24 @@ async fn start(
             "PUSH_NOTIFICATION_NOT_SUPPORTED",
         ));
     }
-    if !streaming && request.configuration.return_immediately == Some(true) {
-        return Err(A2aError::unsupported("returnImmediately is unavailable"));
-    }
     if request
         .configuration
         .accepted_output_modes
         .is_some_and(|modes| !modes.is_empty() && !modes.iter().any(|mode| mode == "text/plain"))
+        || message.parts.iter().any(|part| {
+            part.media_type.as_deref().is_some_and(|media_type| {
+                !media_type
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .eq_ignore_ascii_case("text/plain")
+            })
+        })
     {
         return Err(A2aError::protocol(
             StatusCode::BAD_REQUEST,
-            "only text/plain output is supported",
+            "only text/plain is supported",
             "CONTENT_TYPE_NOT_SUPPORTED",
         ));
     }
@@ -156,104 +185,180 @@ async fn start(
         return Err(ApiError::bad_request("messageId and text parts must be non-empty").into());
     }
 
-    Ok(state
+    let id = TurnId::new();
+    let turn = state
         .start(Command::StartTurn {
             content,
             name: None,
-            turn_id: None,
+            turn_id: Some(id),
         })
-        .await?)
+        .await?;
+    let task = state
+        .tasks
+        .insert(id, owner, &turn)
+        .ok_or_else(|| ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: "too many active tasks".into(),
+        })?;
+    let subscription = task.subscription();
+    tokio::spawn(task.clone().run(turn));
+    Ok((
+        task,
+        subscription,
+        request.configuration.return_immediately == Some(true),
+    ))
 }
 
 async fn stream_message(
     State(state): State<ServerState>,
+    owner: Option<Extension<A2aTaskPrincipal>>,
     headers: HeaderMap,
+    uri: Uri,
     request: Result<Json<SendRequest>, JsonRejection>,
 ) -> Result<Response, A2aError> {
-    Ok(sse(responses(start(state, headers, request, true).await?)))
-}
-
-fn responses(turn: Turn) -> impl Stream<Item = Result<StreamResponse, ApiError>> + Send {
-    stream::unfold(
-        (Box::pin(turn.events()), A2aAdapter::new(), false),
-        |(mut events, mut adapter, mut finished)| async move {
-            if finished {
-                return None;
-            }
-            loop {
-                let batch = match events.next().await {
-                    Some(Ok(event)) => {
-                        let output = adapter.adapt(&event);
-                        if output.is_empty() && matches!(event.msg, EventMsg::Error(_)) {
-                            vec![Err(ApiError::internal())]
-                        } else {
-                            output.into_iter().map(Ok).collect()
-                        }
-                    }
-                    Some(Err(error)) => {
-                        finished = true;
-                        let last = adapter.finish();
-                        if last.is_empty() {
-                            vec![Err(error)]
-                        } else {
-                            last.into_iter().map(Ok).collect()
-                        }
-                    }
-                    None => {
-                        finished = true;
-                        adapter.finish().into_iter().map(Ok).collect()
-                    }
-                };
-                if finished || !batch.is_empty() {
-                    return Some((stream::iter(batch), (events, adapter, finished)));
-                }
-            }
-        },
-    )
-    .flatten()
-}
-
-#[derive(Serialize)]
-struct CompletedTask {
-    #[serde(flatten)]
-    task: Task,
-    artifacts: Vec<Artifact>,
+    check_version(&headers, &uri)?;
+    let (task, subscription, _) = start(state, request, owner.map(|owner| owner.0)).await?;
+    let guard = CancelOnDrop(task.clone());
+    Ok(sse(subscription.events(task, Some(guard))))
 }
 
 async fn send_message(
     State(state): State<ServerState>,
+    owner: Option<Extension<A2aTaskPrincipal>>,
     headers: HeaderMap,
+    uri: Uri,
     request: Result<Json<SendRequest>, JsonRejection>,
-) -> Result<impl IntoResponse, A2aError> {
-    let mut events = Box::pin(responses(start(state, headers, request, false).await?));
-    let mut task = None;
-    let mut artifacts = Vec::new();
-    let mut terminal = false;
-    while let Some(event) = events.next().await {
-        match event? {
-            StreamResponse::Task(snapshot) => task = Some(snapshot),
-            StreamResponse::ArtifactUpdate(update) if update.last_chunk => {
-                artifacts.push(update.artifact);
+) -> Result<Response, A2aError> {
+    check_version(&headers, &uri)?;
+    let (task, subscription, return_immediately) =
+        start(state, request, owner.map(|owner| owner.0)).await?;
+    let snapshot = if return_immediately {
+        subscription.initial_snapshot().clone()
+    } else {
+        let _guard = CancelOnDrop(task.clone());
+        task.wait().await
+    };
+    Ok(a2a_json(json!({"task": snapshot})))
+}
+
+async fn get_task(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+    owner: Option<Extension<A2aTaskPrincipal>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, A2aError> {
+    check_version(&headers, &uri)?;
+    let task = find_task(&state, &id, owner.as_ref().map(|owner| &owner.0))?;
+    Ok(a2a_json(task.snapshot()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListQuery {
+    context_id: Option<String>,
+    status: Option<TaskState>,
+    page_size: Option<u32>,
+    page_token: Option<String>,
+    status_timestamp_after: Option<DateTime<Utc>>,
+    #[serde(default)]
+    include_artifacts: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskPage {
+    tasks: Vec<crate::tasks::TaskSnapshot>,
+    next_page_token: String,
+    page_size: usize,
+    total_size: usize,
+}
+
+async fn list_tasks(
+    State(state): State<ServerState>,
+    owner: Option<Extension<A2aTaskPrincipal>>,
+    headers: HeaderMap,
+    uri: Uri,
+    query: Result<Query<ListQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, A2aError> {
+    check_version(&headers, &uri)?;
+    let Query(query) = query.map_err(|error| ApiError::bad_request(error.body_text()))?;
+    let before = match query.page_token.as_deref() {
+        None | Some("") => u64::MAX,
+        Some(token) => token
+            .parse()
+            .map_err(|_| ApiError::bad_request("invalid page token"))?,
+    };
+    let limit = match query.page_size {
+        None | Some(0) => 50,
+        Some(limit) => limit.min(100) as usize,
+    };
+    let (tasks, next, total_size) = state.tasks.list(TaskListOptions {
+        owner: owner.as_ref().map(|owner| &owner.0),
+        before,
+        context_id: query.context_id.as_deref(),
+        status: query.status,
+        status_since: query.status_timestamp_after,
+        limit,
+        include_artifacts: query.include_artifacts,
+    });
+    Ok(a2a_json(TaskPage {
+        tasks,
+        next_page_token: next.map(|token| token.to_string()).unwrap_or_default(),
+        page_size: limit,
+        total_size,
+    }))
+}
+
+async fn task_action(
+    State(state): State<ServerState>,
+    Path(operation): Path<String>,
+    owner: Option<Extension<A2aTaskPrincipal>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, A2aError> {
+    check_version(&headers, &uri)?;
+    let (id, action) = operation
+        .rsplit_once(':')
+        .ok_or_else(A2aError::task_not_found)?;
+    let task = find_task(&state, id, owner.as_ref().map(|owner| &owner.0))?;
+    match action {
+        "cancel" => task.cancel().map(a2a_json).ok_or_else(|| {
+            A2aError::protocol(
+                StatusCode::BAD_REQUEST,
+                "task cannot be canceled",
+                "TASK_NOT_CANCELABLE",
+            )
+        }),
+        "subscribe" => {
+            let subscription = task.subscription();
+            if subscription.terminal() {
+                return Err(A2aError::unsupported("task is already terminal"));
             }
-            StreamResponse::ArtifactUpdate(_) => {}
-            StreamResponse::StatusUpdate(update) => {
-                if let Some(task) = &mut task {
-                    task.status = update.status;
-                    terminal = true;
-                }
-            }
+            Ok(sse(subscription.events(task, None)))
         }
+        _ => Err(A2aError::task_not_found()),
     }
-    let task = task.filter(|_| terminal).ok_or_else(ApiError::internal)?;
-    let mut response = Json(json!({"task": CompletedTask {
-        task,
-        artifacts,
-    }}))
-    .into_response();
+}
+
+fn find_task(
+    state: &ServerState,
+    id: &str,
+    owner: Option<&A2aTaskPrincipal>,
+) -> Result<Arc<TrackedTask>, A2aError> {
+    id.parse()
+        .ok()
+        .and_then(|id| state.tasks.get(id, owner))
+        .ok_or_else(A2aError::task_not_found)
+}
+
+fn a2a_json(value: impl Serialize) -> Response {
+    let mut response = Json(value).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static(MEDIA_TYPE),
+    );
     response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(MEDIA_TYPE));
-    Ok(response)
 }
 
 struct A2aError {
@@ -262,6 +367,10 @@ struct A2aError {
 }
 
 impl A2aError {
+    fn task_not_found() -> Self {
+        Self::protocol(StatusCode::NOT_FOUND, "unknown task", "TASK_NOT_FOUND")
+    }
+
     fn unsupported(message: &str) -> Self {
         Self::protocol(StatusCode::BAD_REQUEST, message, "UNSUPPORTED_OPERATION")
     }
@@ -293,12 +402,14 @@ impl IntoResponse for A2aError {
             (StatusCode::NOT_FOUND, _) => "NOT_FOUND",
             (StatusCode::INTERNAL_SERVER_ERROR, _) => "INTERNAL",
             (StatusCode::PAYLOAD_TOO_LARGE, _) => "RESOURCE_EXHAUSTED",
+            (StatusCode::SERVICE_UNAVAILABLE, _) => "UNAVAILABLE",
             (
                 _,
                 Some(
                     "VERSION_NOT_SUPPORTED"
                     | "PUSH_NOTIFICATION_NOT_SUPPORTED"
-                    | "UNSUPPORTED_OPERATION",
+                    | "UNSUPPORTED_OPERATION"
+                    | "TASK_NOT_CANCELABLE",
                 ),
             ) => "FAILED_PRECONDITION",
             _ => "INVALID_ARGUMENT",

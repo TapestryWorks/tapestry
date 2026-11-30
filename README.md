@@ -66,7 +66,11 @@ For a real model, omit `--mock`, set the provider API-key environment variable
 | `msg` | `POST /msg` | SSE containing native `Event` objects for a `start_turn` command |
 | `a2a` | `GET /.well-known/agent-card.json` | A2A Agent Card |
 | `a2a` | `POST /message:stream` | SSE containing A2A `StreamResponse` objects |
-| `a2a` | `POST /message:send` | Waits for completion and returns the final A2A task and artifacts |
+| `a2a` | `POST /message:send` | Returns the final task, or the initial task with `configuration.returnImmediately` |
+| `a2a` | `GET /tasks/{id}` | Returns the current task state and artifacts |
+| `a2a` | `GET /tasks` | Lists the authenticated caller's tasks with pagination |
+| `a2a` | `POST /tasks/{id}:cancel` | Cancels a running task |
+| `a2a` | `POST /tasks/{id}:subscribe` | Streams updates for an existing running task |
 
 Native Tapestry request:
 
@@ -85,12 +89,20 @@ curl -N http://127.0.0.1:8000/message:stream \
   -d '{"message":{"messageId":"request-1","role":"ROLE_USER","parts":[{"text":"Hello"}]}}'
 ```
 
-Each request starts an independent turn. The A2A endpoints accept text messages
-for new contexts. Task polling, cancellation, and session continuation are outside
-the current interface. The standalone binary starts with an empty tool registry
-and binds to loopback by default. For shared deployments, put it behind a proxy
-that handles authorization. Rust applications can mount `tapestry_server::router`
-in an Axum app with their own `ModelClient` and `ToolRegistry`.
+Each message starts an independent text turn in a new context. Use
+`A2A-Version: 1.0` or the `A2A-Version=1.0` query parameter. Closing a native or
+A2A message stream cancels its turn. Use `returnImmediately` for an A2A task that
+can continue in the background, then poll or subscribe using its ID.
+Disconnecting from a task subscription ends only that subscription.
+
+The server tracks up to 256 A2A tasks in memory and evicts the oldest terminal
+task when space is needed. Task state resets on restart. The standalone binary
+binds to loopback by default and starts with an empty tool registry. Anonymous
+callers can use task IDs to access their tasks and receive an empty task list.
+For shared deployments, mount `tapestry_server::router` behind trusted Axum
+authentication middleware that inserts an `A2aTaskPrincipal` request extension
+for each verified caller. Task access and listing are scoped to that principal.
+The router accepts a custom `ModelClient` and `ToolRegistry` when embedded.
 
 ### Run an agent from the command line
 
