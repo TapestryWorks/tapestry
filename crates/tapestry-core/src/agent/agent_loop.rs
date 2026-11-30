@@ -10,6 +10,7 @@ use crate::context::next_context_entry;
 use crate::error::CoreError;
 use crate::middleware::Middleware;
 use crate::model::ModelClient;
+use crate::recall::RecallHistoryTool;
 use crate::recorder::Recorder;
 use crate::telemetry::TraceReporter;
 use crate::tool::ToolRegistry;
@@ -23,6 +24,7 @@ pub struct AgentLoop {
     clock: Arc<dyn Clock>,
     agent_factory: AgentFactory,
     trace_reporter: Option<TraceReporter>,
+    history_recall: bool,
 }
 
 impl AgentLoop {
@@ -39,6 +41,7 @@ impl AgentLoop {
             deps: AgentDeps::new(model, tools),
             clock,
             trace_reporter: None,
+            history_recall: false,
             agent_factory: Arc::new(|deps, config| {
                 Box::new(ReactAgent::new(deps, config.max_tool_iterations))
             }),
@@ -63,6 +66,13 @@ impl AgentLoop {
         middlewares: impl IntoIterator<Item = Arc<dyn Middleware>>,
     ) -> Self {
         self.deps = self.deps.with_middlewares(middlewares);
+        self
+    }
+
+    /// Register `recall_history` for each turn, scoped to the recorder's thread
+    /// and to events before that turn. This replaces a tool of the same name.
+    pub fn with_history_recall(mut self) -> Self {
+        self.history_recall = true;
         self
     }
 
@@ -108,7 +118,7 @@ impl AgentLoop {
         name: Option<String>,
         config: &ThreadConfig,
     ) -> Result<(), CoreError> {
-        recorder
+        let turn_start = recorder
             .record(EventMsg::TurnStarted(TurnStartedEvent {}))
             .await?;
         if let Some(context) = next_context_entry(
@@ -126,7 +136,15 @@ impl AgentLoop {
             .record(EventMsg::UserMessage(UserMessageEvent { name, content }))
             .await?;
 
-        let mut agent = (self.agent_factory)(self.deps.clone(), config);
+        let mut deps = self.deps.clone();
+        if self.history_recall {
+            deps.register_tool(Arc::new(RecallHistoryTool::new(
+                recorder.event_store().clone(),
+                recorder.thread_id(),
+                turn_start.log_position,
+            )));
+        }
+        let mut agent = (self.agent_factory)(deps, config);
         let mut ctx = TurnContext::new(recorder, config, turn_id);
         agent.forward_with_hooks(&mut ctx).await
     }

@@ -83,6 +83,7 @@ pub struct ThreadBuilder {
     store: Arc<dyn EventStore>,
     agent_loop: Option<AgentLoop>,
     trace_reporter: Option<TraceReporter>,
+    history_recall: bool,
 }
 
 impl ThreadBuilder {
@@ -94,6 +95,12 @@ impl ThreadBuilder {
     /// Where the thread's events are stored; defaults to [`InMemoryEventStore`].
     pub fn event_store(mut self, store: Arc<dyn EventStore>) -> Self {
         self.store = store;
+        self
+    }
+
+    /// Enable the built-in `recall_history` tool for this thread.
+    pub fn with_history_recall(mut self) -> Self {
+        self.history_recall = true;
         self
     }
 
@@ -143,6 +150,11 @@ impl ThreadBuilder {
             Some(agent_loop) => agent_loop,
             None => AgentLoop::with_clock(self.model, self.tools, self.clock),
         };
+        let agent_loop = if self.history_recall {
+            agent_loop.with_history_recall()
+        } else {
+            agent_loop
+        };
         let agent_loop = match self.trace_reporter {
             Some(reporter) => agent_loop.with_trace_reporter(reporter),
             None => agent_loop,
@@ -174,6 +186,7 @@ impl TapestryThread {
             store: Arc::new(InMemoryEventStore::new()),
             agent_loop: None,
             trace_reporter: None,
+            history_recall: false,
         }
     }
 
@@ -577,6 +590,138 @@ mod tests {
         assert_eq!(agent_text(&c.turn("one", None).await), "items=1");
         // user, assistant, user
         assert_eq!(agent_text(&c.turn("two", None).await), "items=3");
+    }
+
+    struct RecallModel;
+
+    #[async_trait::async_trait]
+    impl ModelClient for RecallModel {
+        async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
+            let tool_calls = if request.iteration == 0 {
+                assert!(!request.events.iter().any(|event| {
+                    matches!(&event.msg, EventMsg::UserMessage(message) if message.content.contains("NEEDLE"))
+                }));
+                let spec = request
+                    .tools
+                    .iter()
+                    .find(|spec| spec.name == crate::RECALL_HISTORY_TOOL_NAME)
+                    .expect("the recall tool must be advertised");
+                vec![tapestry_protocol::ToolCall::new(
+                    tapestry_protocol::ToolCallId::generate(),
+                    &spec.name,
+                    serde_json::json!({"query": "needle", "description": "look up earlier turns"}),
+                )]
+            } else {
+                Vec::new()
+            };
+            Ok(ModelResponse {
+                content: tool_calls.is_empty().then(|| "Recall complete".into()),
+                tool_calls,
+                usage: Default::default(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_recalls_history_from_its_resumed_thread_after_compaction() {
+        use tapestry_protocol::{MemoryCompression, MemoryCompressionMode};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.sqlite");
+        let store = Arc::new(crate::SqliteEventStore::open(&path).await.unwrap());
+        let (thread, handle) = TapestryThread::builder(Arc::new(MockModelClient), test_tools())
+            .event_store(store.clone())
+            .spawn();
+        let thread_id = handle.thread_id();
+        let mut client = Client::new(handle).await;
+        client.configure_without_time_context().await;
+        let prior_turn = client.turn("tool:echo NEEDLE", None).await;
+        assert!(matches!(
+            prior_turn.last().unwrap().msg,
+            EventMsg::TurnComplete(_)
+        ));
+        let prior_turn_id = prior_turn[0].turn_id.unwrap();
+
+        let warning = store
+            .append(
+                thread_id,
+                NewEvent {
+                    id: SubmissionId::new(),
+                    turn_id: None,
+                    timestamp_ms: 0,
+                    msg: EventMsg::Warning(tapestry_protocol::WarningEvent {
+                        message: "needle in a warning".into(),
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .append(
+                ThreadId::new(),
+                NewEvent {
+                    id: SubmissionId::new(),
+                    turn_id: Some(TurnId::new()),
+                    timestamp_ms: 0,
+                    msg: EventMsg::UserMessage(tapestry_protocol::UserMessageEvent {
+                        name: None,
+                        content: "needle in another thread".into(),
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        drop(client);
+        thread.join().await.unwrap();
+        drop(store);
+
+        let store = Arc::new(crate::SqliteEventStore::open(&path).await.unwrap());
+        let (_thread, handle) = TapestryThread::builder(Arc::new(RecallModel), test_tools())
+            .event_store(store)
+            .with_history_recall()
+            .resume(thread_id)
+            .await
+            .unwrap();
+        let mut client = Client::after(handle, warning.log_position).await;
+        assert_eq!(
+            client.configure().await[0].log_position,
+            warning.log_position + 1
+        );
+        client
+            .settings(ThreadSettings {
+                memory_compression: Some(MemoryCompression {
+                    mode: MemoryCompressionMode::Truncate,
+                    trigger_bytes: 100,
+                    target_bytes: 50,
+                }),
+                ..Default::default()
+            })
+            .await;
+        let events = client.turn("needle in the current turn", None).await;
+        assert!(events
+            .iter()
+            .any(|event| matches!(event.msg, EventMsg::HistoryCompacted(_))));
+        assert_eq!(agent_text(&events), "Recall complete");
+        let result = events
+            .iter()
+            .find_map(|event| match &event.msg {
+                EventMsg::ToolCallEnd(end) => Some(&end.result),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(result.tool_name, crate::RECALL_HISTORY_TOOL_NAME);
+        assert_eq!(result.status, tapestry_protocol::ToolCallStatus::Completed);
+        let output: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+        let matches = output["matches"].as_array().unwrap();
+        let roles: Vec<_> = matches
+            .iter()
+            .map(|entry| entry["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["assistant", "tool_result", "tool", "user"]);
+        for entry in matches {
+            assert_eq!(entry["turn_id"], serde_json::json!(prior_turn_id));
+            assert!(entry["excerpt"].as_str().unwrap().contains("NEEDLE"));
+        }
     }
 
     #[tokio::test]

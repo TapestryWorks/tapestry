@@ -37,6 +37,7 @@ tapestry-protocol = { workspace = true }
 genai = { workspace = true }
 futures-util = { workspace = true }
 reqwest = { workspace = true }
+rusqlite = { workspace = true }
 rmcp = { workspace = true }
 url = { workspace = true }
 

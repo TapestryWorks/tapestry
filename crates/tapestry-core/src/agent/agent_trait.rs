@@ -80,6 +80,10 @@ impl AgentDeps {
         self.middlewares.push(middleware);
     }
 
+    pub(crate) fn register_tool(&mut self, tool: Arc<dyn crate::Tool>) {
+        Arc::make_mut(&mut self.tools).register(tool);
+    }
+
     pub fn model(&self) -> &Arc<dyn ModelClient> {
         &self.model
     }

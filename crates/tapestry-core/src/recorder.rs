@@ -81,6 +81,10 @@ impl Recorder {
         self.projection.messages()
     }
 
+    pub(crate) fn event_store(&self) -> &Arc<dyn EventStore> {
+        &self.store
+    }
+
     /// Read an immutable snapshot of the thread's complete event log.
     pub async fn events(&self) -> Result<Vec<Event>, CoreError> {
         self.store.read_after(self.thread_id, 0).await

@@ -14,6 +14,7 @@ mod memory;
 pub mod middleware;
 pub mod model;
 pub mod projection;
+mod recall;
 pub mod recorder;
 mod reminder;
 pub mod skills;
@@ -52,9 +53,13 @@ pub use model::genai::{
     default_api_key_env, parse_model_name, GenaiChatService, GenaiModelClient, GenaiProviderConfig,
 };
 pub use model::{OpenAiChatModel, OpenAiResponseModel};
+pub use recall::RECALL_HISTORY_TOOL_NAME;
 pub use recorder::Recorder;
 pub use skills::LOAD_SKILL_TOOL_NAME;
-pub use store::{EventStore, EventSubscription, InMemoryEventStore, NewEvent, SubscriptionSource};
+pub use store::{
+    EventStore, EventSubscription, InMemoryEventStore, NewEvent, SqliteEventStore,
+    SubscriptionSource,
+};
 pub use telemetry::{TraceDestination, TraceReporter};
 pub use thread::{TapestryThread, ThreadBuilder, ThreadHandle};
 pub use tool::{EchoTool, Tool, ToolRegistry};
