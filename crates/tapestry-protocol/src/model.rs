@@ -80,6 +80,7 @@ pub struct ModelRequest {
     pub system_prompt: Option<String>,
     /// Ordered, immutable event snapshot. With memory compression enabled, this may
     /// begin at a retained turn and include a `HistoryCompacted` checkpoint.
+    /// A personal-memory snapshot may predate that retained turn.
     pub events: Vec<Event>,
     /// Empty when tools are not allowed for this call.
     pub tools: Vec<ToolSpec>,

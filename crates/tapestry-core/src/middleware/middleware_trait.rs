@@ -10,6 +10,12 @@ use crate::config::ThreadConfig;
 use crate::error::CoreError;
 use crate::reminder::ReminderQueue;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuxiliaryModelCall {
+    MemoryCompaction,
+    PersonalMemory,
+}
+
 /// Context shared by middleware hooks. It is read-only except for
 /// [`HookCtx::remind`], the only way a hook can add to the event log.
 pub struct HookCtx<'a> {
@@ -19,7 +25,7 @@ pub struct HookCtx<'a> {
     pub iteration: Option<u32>,
     pub config: &'a ThreadConfig,
     reminders: Arc<ReminderQueue>,
-    memory_compaction: bool,
+    auxiliary_model_call: Option<AuxiliaryModelCall>,
 }
 
 impl<'a> HookCtx<'a> {
@@ -52,18 +58,23 @@ impl<'a> HookCtx<'a> {
             iteration,
             config,
             reminders,
-            memory_compaction: false,
+            auxiliary_model_call: None,
         }
     }
 
-    pub(crate) fn for_memory_compaction(mut self) -> Self {
-        self.memory_compaction = true;
+    pub(crate) fn for_auxiliary_model_call(mut self, kind: AuxiliaryModelCall) -> Self {
+        self.auxiliary_model_call = Some(kind);
         self
     }
 
     /// Whether this model hook observes a history summary request.
     pub fn is_memory_compaction(&self) -> bool {
-        self.memory_compaction
+        self.auxiliary_model_call == Some(AuxiliaryModelCall::MemoryCompaction)
+    }
+
+    /// Whether this model hook observes a personal-memory extraction request.
+    pub fn is_personal_memory_extraction(&self) -> bool {
+        self.auxiliary_model_call == Some(AuxiliaryModelCall::PersonalMemory)
     }
 
     /// Queue a system reminder. Core records it as a `SystemReminder` event at
@@ -103,7 +114,8 @@ pub trait Middleware: Send + Sync {
 
     /// Observe the event snapshot of this request. Reminders written here are
     /// appended to the snapshot and delivered by this request. During history
-    /// compaction, reminders are deferred to the next conversation model request.
+    /// compaction or personal-memory extraction, reminders are deferred to the
+    /// next conversation model request.
     async fn before_model(&self, _ctx: &HookCtx<'_>, _events: &[Event]) -> Result<(), CoreError> {
         Ok(())
     }

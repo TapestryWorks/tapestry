@@ -41,6 +41,10 @@ struct Args {
     #[arg(long, requires = "memory_compression")]
     memory_target_bytes: Option<usize>,
 
+    /// Automatically extract and use personal memory in this session.
+    #[arg(long)]
+    personal_memory: bool,
+
     /// Export this turn's trace. Repeat to enable both destinations.
     #[arg(long, value_enum)]
     trace: Vec<TraceBackend>,
@@ -159,7 +163,11 @@ async fn run(args: Args) -> Result<()> {
                 .then_some(&mut diagnostics as &mut dyn Write),
         },
         reporter,
-        compression,
+        ThreadSettings {
+            memory_compression: compression,
+            personal_memory: args.personal_memory.then_some(true),
+            ..Default::default()
+        },
     )
     .await
 }
@@ -176,7 +184,7 @@ async fn run_session(
     cwd: &std::path::Path,
     mut output: SessionOutput<'_>,
     reporter: Option<TraceReporter>,
-    memory_compression: Option<MemoryCompression>,
+    settings: ThreadSettings,
 ) -> Result<()> {
     let client = OpenAiChatModel::from_config(&provider).context("initialize chat model")?;
     let tools = agent_config.tools(cwd).context("register agent tools")?;
@@ -194,8 +202,7 @@ async fn run_session(
                 settings: ThreadSettings {
                     model: Some(provider.model),
                     system_prompt: Some(agent_config.system_prompt),
-                    memory_compression,
-                    ..Default::default()
+                    ..settings
                 },
             })
             .await?;
@@ -459,7 +466,10 @@ mod tests {
                             .then_some(&mut diagnostics as &mut dyn Write),
                     },
                     None,
-                    None,
+                    ThreadSettings {
+                        personal_memory: args.personal_memory.then_some(true),
+                        ..Default::default()
+                    },
                 ),
                 serve_completion(
                     listener,

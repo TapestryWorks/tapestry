@@ -132,7 +132,7 @@ impl AgentLoop {
                 ))
                 .await?;
         }
-        recorder
+        let user = recorder
             .record(EventMsg::UserMessage(UserMessageEvent { name, content }))
             .await?;
 
@@ -146,6 +146,7 @@ impl AgentLoop {
         }
         let mut agent = (self.agent_factory)(deps, config);
         let mut ctx = TurnContext::new(recorder, config, turn_id);
+        ctx.personal_memory_source = config.personal_memory.then_some(user);
         agent.forward_with_hooks(&mut ctx).await
     }
 }

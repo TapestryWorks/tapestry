@@ -83,6 +83,9 @@ pub struct ThreadSettings {
     /// Enable or update the retained-history policy. Omission leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_compression: Option<MemoryCompression>,
+    /// Automatically extract and use personal memories for this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_memory: Option<bool>,
 }
 
 #[cfg(test)]
@@ -157,6 +160,18 @@ mod tests {
     fn interrupt_is_unit_variant() {
         let json = serde_json::to_string(&Command::Interrupt).unwrap();
         assert_eq!(json, r#"{"type":"interrupt"}"#);
+    }
+
+    #[test]
+    fn personal_memory_is_an_optional_thread_setting() {
+        let settings: ThreadSettings =
+            serde_json::from_str(r#"{"personal_memory":false}"#).unwrap();
+        assert_eq!(settings.personal_memory, Some(false));
+        assert_eq!(
+            serde_json::to_string(&settings).unwrap(),
+            r#"{"personal_memory":false}"#
+        );
+        assert_eq!(ThreadSettings::default().personal_memory, None);
     }
 
     #[test]

@@ -35,6 +35,7 @@ pub enum EventMsg {
     EnvironmentContextUpdated(EnvironmentContextUpdatedEvent),
     SystemReminder(SystemReminderEvent),
     HistoryCompacted(HistoryCompactedEvent),
+    PersonalMemoryUpdated(PersonalMemoryUpdatedEvent),
     AssistantMessageStart(AssistantMessageStartEvent),
     AssistantMessageDelta(AssistantMessageDeltaEvent),
     AssistantMessage(AssistantMessageEvent),
@@ -96,6 +97,36 @@ pub struct HistoryCompactedEvent {
     /// Latest environment snapshot before the retained turns, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_context: Option<EnvironmentContext>,
+}
+
+/// Durable personal context extracted from a user message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonalMemoryKind {
+    Fact,
+    Interest,
+    Preference,
+    Goal,
+    OngoingProject,
+    Constraint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalMemory {
+    pub key: String,
+    pub kind: PersonalMemoryKind,
+    pub value: String,
+    /// Log position of the user message that supplied this information.
+    pub source_log_position: u64,
+}
+
+/// Replaces the active personal-memory snapshot for one speaker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalMemoryUpdatedEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Most recently changed memories first.
+    pub memories: Vec<PersonalMemory>,
 }
 
 /// Opens an assistant message; deltas and the final message share its id.

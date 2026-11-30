@@ -4,6 +4,8 @@
 //! folds each appended event, so a thread's live projection and a fresh fold of
 //! its log are always equal.
 
+use std::collections::HashMap;
+
 use tapestry_protocol::{ConversationItem, Event, EventMsg, SystemReminder, ToolResult, TurnId};
 
 use crate::formatter::prompt::{render_environment_context, render_system_reminder, render_user};
@@ -30,6 +32,7 @@ pub fn event_to_item(event: &Event) -> Option<ConversationItem> {
         EventMsg::Warning(_)
         | EventMsg::Error(_)
         | EventMsg::HistoryCompacted(_)
+        | EventMsg::PersonalMemoryUpdated(_)
         | EventMsg::SessionConfigured(_)
         | EventMsg::TurnStarted(_)
         | EventMsg::AssistantMessageStart(_)
@@ -50,6 +53,7 @@ pub struct ConversationProjection {
     reminders: Vec<SystemReminder>,
     open_turn: Option<TurnId>,
     pub(crate) retained_from: u64,
+    personal_memories: HashMap<Option<String>, Event>,
 }
 
 impl ConversationProjection {
@@ -81,6 +85,10 @@ impl ConversationProjection {
             .collect()
     }
 
+    pub(crate) fn personal_memory_event(&self, name: &Option<String>) -> Option<&Event> {
+        self.personal_memories.get(name)
+    }
+
     pub fn apply(&mut self, event: &Event) {
         match &event.msg {
             EventMsg::TurnStarted(_) => {
@@ -91,6 +99,10 @@ impl ConversationProjection {
             EventMsg::TurnComplete(_) => self.open_turn = None,
             EventMsg::HistoryCompacted(checkpoint) => {
                 self.retained_from = checkpoint.retained_from;
+            }
+            EventMsg::PersonalMemoryUpdated(snapshot) => {
+                self.personal_memories
+                    .insert(snapshot.name.clone(), event.clone());
             }
             EventMsg::TurnAborted(_) => self.close_turn(),
             EventMsg::Error(_) if event.turn_id.is_some() => self.close_turn(),
@@ -149,7 +161,11 @@ fn fill_missing_tool_results(items: &mut Vec<ConversationItem>) {
 pub trait Formatter: Send + Sync {
     /// Fold events into conversation items, repairing unfinished turns.
     fn events_to_items(&self, events: &[Event]) -> Vec<ConversationItem> {
-        crate::memory::model_items(events)
+        let mut items = crate::memory::model_items(events);
+        if let Some(memory) = crate::personal_memory::background_item(events) {
+            items.insert(0, memory);
+        }
+        items
     }
 
     /// Convert conversation items into genai chat messages, in order.

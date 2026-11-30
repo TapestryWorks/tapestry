@@ -101,3 +101,16 @@ async fn main() -> Result<()> {
     .await
     .context("serve HTTP requests")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_turn_server_does_not_offer_personal_memory_flag() {
+        let result = Args::try_parse_from(["tapestry-server", "--personal-memory"]);
+        assert!(
+            matches!(result, Err(error) if error.kind() == clap::error::ErrorKind::UnknownArgument)
+        );
+    }
+}

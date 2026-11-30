@@ -594,6 +594,26 @@ mod tests {
     }
 
     #[test]
+    fn personal_memory_is_custom_only_when_context_is_selected() {
+        let event = event(
+            1,
+            Some(id()),
+            EventMsg::PersonalMemoryUpdated(tapestry_protocol::PersonalMemoryUpdatedEvent {
+                name: None,
+                memories: vec![],
+            }),
+        );
+        assert!(AguiAdapter::default().adapt(&event).is_empty());
+        let filter = EventFilter::none().with(tapestry_protocol::EventCategory::Context);
+        assert!(matches!(
+            AguiAdapter::new(filter).adapt(&event).as_slice(),
+            [AguiEvent::Custom { name, value, .. }]
+                if name == "tapestry.personal_memory_updated"
+                    && value["type"] == "personal_memory_updated"
+        ));
+    }
+
+    #[test]
     fn errors_and_interrupt_close_text_before_run_error() {
         let turn = id();
         let message = MessageId::new();

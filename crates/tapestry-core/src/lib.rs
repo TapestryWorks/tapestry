@@ -13,6 +13,7 @@ pub mod mcp;
 mod memory;
 pub mod middleware;
 pub mod model;
+mod personal_memory;
 pub mod projection;
 mod recall;
 pub mod recorder;
@@ -43,10 +44,12 @@ pub use model::{
     ChatModel, MockChatModel, MockModelClient, MockResponseModel, ModelClient, ModelStream,
     ModelStreamSource, ResponseModel,
 };
+pub use personal_memory::EXTRACT_PERSONAL_MEMORY_TOOL_NAME;
 pub use projection::ConversationProjection;
 pub use tapestry_protocol::{
     ConversationItem, EnvironmentContext, MemoryCompression, MemoryCompressionMode, ModelRequest,
-    ModelResponse, SystemReminder, TokenUsage, ToolCallId, ToolResult, ToolSpec,
+    ModelResponse, PersonalMemory, PersonalMemoryKind, PersonalMemoryUpdatedEvent, SystemReminder,
+    TokenUsage, ToolCallId, ToolResult, ToolSpec,
 };
 
 pub use model::genai::{
