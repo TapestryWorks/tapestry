@@ -415,10 +415,13 @@ the flag to send the same trace to both destinations.
 cargo run -p tapestry-cli -- --trace langfuse --trace mlflow -p "Investigate the build failure"
 ```
 
+Authenticated export requires HTTPS for remote endpoints. HTTP is supported
+for loopback endpoints and unauthenticated MLflow.
+
 Library users can build destinations with `TraceDestination::langfuse` and
 `TraceDestination::mlflow`, create a `TraceReporter`, and install it with
-`ThreadBuilder::trace_reporter`. Exports run in the background with bounded
-concurrency. Request failures and capacity drops emit `tracing` warnings
-while the agent continues. The CLI waits for pending exports on exit.
+`ThreadBuilder::trace_reporter`. Exports run in the background with an independent
+concurrency limit per destination. Request failures and capacity drops emit
+`tracing` warnings while the agent continues. The CLI waits for pending exports on exit.
 Library users can call `TraceReporter::flush().await` after their producers
 have finished to drain pending exports before stopping the runtime.

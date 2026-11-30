@@ -15,7 +15,7 @@ use reqwest::header::{HeaderValue, CONTENT_TYPE};
 use tapestry_protocol::{EventMsg, FinishReason, SubmissionId, ThreadId, TokenUsage, TurnId};
 use tokio::sync::Semaphore;
 use tracing::warn;
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 
 use crate::error::CoreError;
@@ -47,7 +47,7 @@ impl TraceDestination {
             return Err(CoreError::InvalidInput("invalid Langfuse API keys".into()));
         }
         Ok(Self {
-            endpoint: endpoint(host, "api/public/otel/v1/traces")?,
+            endpoint: endpoint(host, "api/public/otel/v1/traces", true)?,
             auth: Auth::Langfuse {
                 public_key: public_key.into(),
                 secret_key: secret_key.into(),
@@ -81,7 +81,7 @@ impl TraceDestination {
             })
             .transpose()?;
         Ok(Self {
-            endpoint: endpoint(tracking_uri, "v1/traces")?,
+            endpoint: endpoint(tracking_uri, "v1/traces", bearer_token.is_some())?,
             auth: Auth::Mlflow {
                 experiment_id,
                 bearer_token,
@@ -89,31 +89,35 @@ impl TraceDestination {
         })
     }
 
+    fn name(&self) -> &'static str {
+        match self.auth {
+            Auth::Langfuse { .. } => "langfuse",
+            Auth::Mlflow { .. } => "mlflow",
+        }
+    }
+
     async fn export(&self, client: &reqwest::Client, body: Vec<u8>) {
         let request = client
             .post(self.endpoint.clone())
             .header(CONTENT_TYPE, "application/x-protobuf")
             .body(body);
-        let (destination, request) = match &self.auth {
+        let destination = self.name();
+        let request = match &self.auth {
             Auth::Langfuse {
                 public_key,
                 secret_key,
-            } => (
-                "langfuse",
-                request
-                    .basic_auth(public_key, Some(secret_key))
-                    .header("x-langfuse-ingestion-version", "4"),
-            ),
+            } => request
+                .basic_auth(public_key, Some(secret_key))
+                .header("x-langfuse-ingestion-version", "4"),
             Auth::Mlflow {
                 experiment_id,
                 bearer_token,
             } => {
                 let request = request.header("x-mlflow-experiment-id", experiment_id);
-                let request = match bearer_token {
+                match bearer_token {
                     Some(token) => request.header(reqwest::header::AUTHORIZATION, token),
                     None => request,
-                };
-                ("mlflow", request)
+                }
             }
         };
         match request.send().await {
@@ -146,7 +150,7 @@ impl TraceDestination {
     }
 }
 
-fn endpoint(host: &str, suffix: &str) -> Result<Url, CoreError> {
+fn endpoint(host: &str, suffix: &str, authenticated: bool) -> Result<Url, CoreError> {
     let invalid = || {
         CoreError::InvalidInput(
             "trace destination must be an HTTP(S) base URL without credentials, query or fragment"
@@ -163,6 +167,11 @@ fn endpoint(host: &str, suffix: &str) -> Result<Url, CoreError> {
     {
         return Err(invalid());
     }
+    if authenticated && url.scheme() == "http" && !is_loopback(&url) {
+        return Err(CoreError::InvalidInput(
+            "trace destination credentials require HTTPS outside loopback".into(),
+        ));
+    }
     url.path_segments_mut()
         .map_err(|_| invalid())?
         .pop_if_empty()
@@ -170,13 +179,46 @@ fn endpoint(host: &str, suffix: &str) -> Result<Url, CoreError> {
     Ok(url)
 }
 
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(domain)) => domain == "localhost",
+        Some(Host::Ipv4(addr)) => addr.is_loopback(),
+        Some(Host::Ipv6(addr)) => addr.is_loopback(),
+        None => false,
+    }
+}
+
+struct TraceExporter {
+    destination: TraceDestination,
+    client: reqwest::Client,
+    slots: Arc<Semaphore>,
+}
+
+impl TraceExporter {
+    fn new(destination: TraceDestination) -> Result<Self, CoreError> {
+        let mut client = reqwest::Client::builder()
+            .timeout(EXPORT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none());
+        if destination.endpoint.scheme() == "http" && is_loopback(&destination.endpoint) {
+            // Keep loopback traffic local even when the environment configures an HTTP proxy.
+            client = client.no_proxy();
+        }
+        let client = client
+            .build()
+            .map_err(|_| CoreError::Internal("could not initialize trace HTTP client".into()))?;
+        Ok(Self {
+            destination,
+            client,
+            slots: Arc::new(Semaphore::new(MAX_PENDING_TRACES as usize)),
+        })
+    }
+}
+
 /// Asynchronously exports each completed turn to all configured destinations.
-/// Clones share the client and a bounded number of in-flight exports.
+/// Clones share a client and a separate in-flight limit for each destination.
 #[derive(Clone)]
 pub struct TraceReporter {
-    client: reqwest::Client,
-    destinations: Arc<[TraceDestination]>,
-    slots: Arc<Semaphore>,
+    exporters: Arc<[TraceExporter]>,
 }
 
 impl TraceReporter {
@@ -186,40 +228,52 @@ impl TraceReporter {
                 "at least one trace destination is required".into(),
             ));
         }
-        let client = reqwest::Client::builder()
-            .timeout(EXPORT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| CoreError::Internal("could not initialize trace HTTP client".into()))?;
+        let exporters = destinations
+            .into_iter()
+            .map(TraceExporter::new)
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
-            client,
-            destinations: destinations.into(),
-            slots: Arc::new(Semaphore::new(MAX_PENDING_TRACES as usize)),
+            exporters: exporters.into(),
         })
     }
 
     /// Wait for outstanding exports. Call after the producers have finished
     /// submitting turns when shutting down the runtime.
     pub async fn flush(&self) {
-        let _permit = self.slots.acquire_many(MAX_PENDING_TRACES).await;
+        join_all(
+            self.exporters
+                .iter()
+                .map(|exporter| exporter.slots.acquire_many(MAX_PENDING_TRACES)),
+        )
+        .await;
     }
 
     pub(crate) fn submit(&self, trace: TurnTrace, failed: bool) {
-        let Ok(permit) = Arc::clone(&self.slots).try_acquire_owned() else {
-            warn!("trace export is at capacity; dropping turn trace");
+        let mut pending = Vec::new();
+        for (index, exporter) in self.exporters.iter().enumerate() {
+            match Arc::clone(&exporter.slots).try_acquire_owned() {
+                Ok(permit) => pending.push((index, permit)),
+                Err(_) => warn!(
+                    destination = exporter.destination.name(),
+                    "trace export is at capacity; dropping turn trace"
+                ),
+            }
+        }
+        if pending.is_empty() {
             return;
-        };
-        let reporter = self.clone();
+        }
+        let exporters = Arc::clone(&self.exporters);
         let payload = trace.finish(failed);
         tokio::spawn(async move {
-            let _permit = permit;
             let body = payload.encode_to_vec();
-            join_all(
-                reporter
-                    .destinations
-                    .iter()
-                    .map(|destination| destination.export(&reporter.client, body.clone())),
-            )
+            join_all(pending.into_iter().map(|(index, permit)| {
+                let exporter = &exporters[index];
+                let body = body.clone();
+                async move {
+                    let _permit = permit;
+                    exporter.destination.export(&exporter.client, body).await;
+                }
+            }))
             .await;
         });
     }
@@ -229,6 +283,7 @@ pub(crate) struct TurnTrace {
     root: Span,
     steps: Vec<Span>,
     session: KeyValue,
+    finish_reason: Option<FinishReason>,
 }
 
 impl TurnTrace {
@@ -254,6 +309,7 @@ impl TurnTrace {
             root,
             steps: Vec::new(),
             session,
+            finish_reason: None,
         }
     }
 
@@ -324,15 +380,7 @@ impl TurnTrace {
                 "tapestry.total_tokens",
                 i64::try_from(count.usage.total_tokens()).unwrap_or(i64::MAX),
             )),
-            EventMsg::TurnComplete(complete) => {
-                let reason = match complete.finish_reason {
-                    FinishReason::Completed => "completed",
-                    FinishReason::ExceedMaxIters => "exceed_max_iters",
-                };
-                self.root
-                    .attributes
-                    .push(attribute("tapestry.finish_reason", reason));
-            }
+            EventMsg::TurnComplete(complete) => self.finish_reason = Some(complete.finish_reason),
             EventMsg::Warning(_) => self.root.events.push(span::Event {
                 name: "agent.warning".into(),
                 time_unix_nano: now_nanos(),
@@ -343,11 +391,24 @@ impl TurnTrace {
     }
 
     fn finish(mut self, failed: bool) -> ExportTraceServiceRequest {
-        let outcome = if failed { "error" } else { "completed" };
+        let reason = self.finish_reason.map(|reason| match reason {
+            FinishReason::Completed => "completed",
+            FinishReason::ExceedMaxIters => "exceed_max_iters",
+        });
+        if let Some(reason) = reason {
+            self.root
+                .attributes
+                .push(attribute("tapestry.finish_reason", reason));
+        }
+        let outcome = if failed {
+            "error"
+        } else {
+            reason.unwrap_or("completed")
+        };
         self.root
             .attributes
             .push(attribute("tapestry.outcome", outcome));
-        finish_span(&mut self.root, failed);
+        finish_span(&mut self.root, outcome != "completed");
         let mut spans = vec![self.root];
         spans.append(&mut self.steps);
         ExportTraceServiceRequest {
@@ -444,7 +505,7 @@ mod tests {
     use crate::{EchoTool, MockModelClient, ModelClient, TapestryThread, ToolRegistry};
 
     async fn receive(
-        listener: TcpListener,
+        listener: &TcpListener,
         response_status: &str,
     ) -> (String, ExportTraceServiceRequest) {
         let (stream, _) = tokio::time::timeout(EXPORT_TIMEOUT, listener.accept())
@@ -484,6 +545,7 @@ mod tests {
         reporter: TraceReporter,
         model: Arc<dyn ModelClient>,
         prompt: &str,
+        max_tool_iterations: Option<u32>,
     ) -> Vec<tapestry_protocol::Event> {
         let mut tools = ToolRegistry::new();
         tools.register(Arc::new(EchoTool));
@@ -495,6 +557,7 @@ mod tests {
             .submit(Command::UpdateSettings {
                 settings: ThreadSettings {
                     model: Some("test-model".into()),
+                    max_tool_iterations,
                     ..Default::default()
                 },
             })
@@ -556,10 +619,11 @@ mod tests {
             run_turn(
                 reporter,
                 Arc::new(MockModelClient),
-                "tool:echo private prompt text"
+                "tool:echo private prompt text",
+                None,
             ),
-            receive(langfuse, "503 Service Unavailable"),
-            receive(mlflow, "200 OK"),
+            receive(&langfuse, "503 Service Unavailable"),
+            receive(&mlflow, "200 OK"),
         );
         assert!(langfuse_headers.starts_with("POST /proxy/api/public/otel/v1/traces HTTP/"));
         assert!(langfuse_headers.contains("authorization: Basic cHVibGljOnNlY3JldA=="));
@@ -577,6 +641,11 @@ mod tests {
             panic!("expected one root and three steps");
         };
         assert!(root.parent_span_id.is_empty());
+        assert_eq!(root.status.as_ref().unwrap().code, StatusCode::Ok as i32);
+        assert_eq!(
+            value(root, "tapestry.outcome"),
+            &Value::StringValue("completed".into())
+        );
         assert_eq!(root.trace_id.len(), 16);
         assert_eq!(root.span_id.len(), 8);
         for span in [model, tool, followup] {
@@ -618,6 +687,95 @@ mod tests {
         assert!(tool.end_time_unix_nano <= followup.start_time_unix_nano);
     }
 
+    #[tokio::test]
+    async fn a_saturated_destination_does_not_drop_traces_for_a_healthy_destination() {
+        let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let healthy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reporter = TraceReporter::new(vec![
+            TraceDestination::langfuse(
+                &format!("http://{}", slow.local_addr().unwrap()),
+                "pk",
+                "sk",
+            )
+            .unwrap(),
+            TraceDestination::mlflow(
+                &format!("http://{}", healthy.local_addr().unwrap()),
+                "42",
+                None,
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+
+        let thread = ThreadId::new();
+        let mut unanswered = Vec::new();
+        for _ in 0..MAX_PENDING_TRACES {
+            let turn = TurnId::new();
+            reporter.submit(TurnTrace::new(thread, turn, SubmissionId::new()), false);
+            let (connection, _) = tokio::time::timeout(EXPORT_TIMEOUT, slow.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            unanswered.push(connection);
+            let (_, payload) = receive(&healthy, "200 OK").await;
+            assert_eq!(
+                value(&spans(&payload)[0], "tapestry.turn_id"),
+                &Value::StringValue(turn.to_string())
+            );
+        }
+
+        let overflow = TurnId::new();
+        reporter.submit(TurnTrace::new(thread, overflow, SubmissionId::new()), false);
+        let (_, payload) = receive(&healthy, "200 OK").await;
+        assert_eq!(
+            value(&spans(&payload)[0], "tapestry.turn_id"),
+            &Value::StringValue(overflow.to_string())
+        );
+        assert_eq!(reporter.exporters[0].slots.available_permits(), 0);
+
+        drop(unanswered);
+        reporter.flush().await;
+    }
+
+    #[tokio::test]
+    async fn reports_iteration_limit_as_an_unsuccessful_turn() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reporter = TraceReporter::new(vec![TraceDestination::mlflow(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "42",
+            None,
+        )
+        .unwrap()])
+        .unwrap();
+        let (events, (_, payload)) = tokio::join!(
+            run_turn(
+                reporter,
+                Arc::new(MockModelClient),
+                "tool:echo hello",
+                Some(1)
+            ),
+            receive(&listener, "200 OK"),
+        );
+        let EventMsg::TurnComplete(complete) = &events.last().unwrap().msg else {
+            panic!("expected a completed turn event");
+        };
+        assert!(matches!(
+            complete.finish_reason,
+            FinishReason::ExceedMaxIters
+        ));
+        let [root, steps @ ..] = spans(&payload) else {
+            panic!("expected at least a root span");
+        };
+        let outcome = Value::StringValue("exceed_max_iters".into());
+        assert_eq!(value(root, "tapestry.finish_reason"), &outcome);
+        assert_eq!(value(root, "tapestry.outcome"), &outcome);
+        assert_eq!(root.status.as_ref().unwrap().code, StatusCode::Error as i32);
+        assert_eq!(steps.len(), 3);
+        assert!(steps
+            .iter()
+            .all(|span| span.status.as_ref().unwrap().code == StatusCode::Ok as i32));
+    }
+
     struct FailingModel;
 
     #[async_trait]
@@ -638,8 +796,8 @@ mod tests {
         .unwrap()])
         .unwrap();
         let (events, (_, payload)) = tokio::join!(
-            run_turn(reporter, Arc::new(FailingModel), "hello"),
-            receive(listener, "200 OK"),
+            run_turn(reporter, Arc::new(FailingModel), "hello", None),
+            receive(&listener, "200 OK"),
         );
         assert!(matches!(events.last().unwrap().msg, EventMsg::Error(_)));
         let [root, model] = spans(&payload) else {
@@ -648,7 +806,28 @@ mod tests {
         for span in [root, model] {
             assert_eq!(span.status.as_ref().unwrap().code, StatusCode::Error as i32);
         }
+        assert_eq!(
+            value(root, "tapestry.outcome"),
+            &Value::StringValue("error".into())
+        );
         assert!(!format!("{payload:?}").contains("private upstream error"));
+    }
+
+    #[test]
+    fn requires_https_for_authenticated_remote_destinations() {
+        let remote_http = "http://trace.example.com";
+        assert!(TraceDestination::langfuse(remote_http, "public", "secret").is_err());
+        assert!(TraceDestination::mlflow(remote_http, "42", Some("token")).is_err());
+        assert!(TraceDestination::mlflow(remote_http, "42", None).is_ok());
+        for allowed in [
+            "https://trace.example.com",
+            "http://localhost:5000",
+            "http://127.0.0.1:5000",
+            "http://[::1]:5000",
+        ] {
+            assert!(TraceDestination::langfuse(allowed, "public", "secret").is_ok());
+            assert!(TraceDestination::mlflow(allowed, "42", Some("token")).is_ok());
+        }
     }
 
     #[test]
