@@ -67,10 +67,8 @@ mod tests {
         let mut config = ThreadConfig::default();
         config.apply_settings(&ThreadSettings {
             model: Some("gpt-test".into()),
-            system_prompt: None,
             max_tool_iterations: Some(3),
-            agent_name: None,
-            include_time_context: None,
+            ..Default::default()
         });
         assert_eq!(config.model, "gpt-test");
         assert_eq!(config.max_tool_iterations, 3);
