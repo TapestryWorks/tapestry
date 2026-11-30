@@ -156,7 +156,8 @@ diagnostic on stderr.
 
 Use `--interactive` (or `-i`) to send one question per line to the same
 thread. Press Ctrl-D or close stdin to end the session. An optional `-p`
-supplies the first question.
+supplies the first question. A failed turn prints its error to stderr and the
+session continues accepting questions.
 
 ```bash
 cargo run -p tapestry-cli -- --interactive --memory-compression llm \
@@ -173,9 +174,9 @@ from this history budget.
 
 - `truncate` keeps the longest recent sequence of whole turns that fits.
 - `llm` keeps recent whole turns and uses the configured model to summarize
-  older turns along with any previous summary. Compaction prioritizes the most
-  recent turn and falls back to truncation if the model fails or there is no
-  room for a summary.
+  older turns along with any previous summary. Compaction prioritizes recent
+  whole turns. If summarization fails, it keeps the newest whole turns that fit
+  and uses any remaining room to retain the previous summary.
 
 Compression is opt-in. For library callers, configure
 `ThreadSettings::memory_compression` in `Command::UpdateSettings` and submit

@@ -314,8 +314,16 @@ impl TurnTrace {
     }
 
     pub(crate) fn model(&self, model: &str, iteration: u32) -> Span {
+        self.model_step("agent.model", model, iteration)
+    }
+
+    pub(crate) fn memory_summary(&self, model: &str, iteration: u32) -> Span {
+        self.model_step("agent.memory.summarize", model, iteration)
+    }
+
+    fn model_step(&self, name: &str, model: &str, iteration: u32) -> Span {
         self.step(
-            "agent.model",
+            name,
             span::SpanKind::Client,
             vec![
                 attribute("langfuse.observation.type", "generation"),
@@ -593,6 +601,46 @@ mod tests {
             .value
             .as_ref()
             .unwrap()
+    }
+
+    #[test]
+    fn summary_spans_export_usage_and_timeout_as_separate_steps() {
+        let mut trace = TurnTrace::new(ThreadId::new(), TurnId::new(), SubmissionId::new());
+        let summary = trace.memory_summary("test-model", 0);
+        trace.finish_model(
+            summary,
+            Some(TokenUsage {
+                input_tokens: 3,
+                output_tokens: 5,
+                ..Default::default()
+            }),
+        );
+        let timed_out = trace.memory_summary("test-model", 0);
+        trace.finish_step(timed_out, "timeout");
+        let request = trace.finish(false);
+        let [root, summary, timed_out] = spans(&request) else {
+            panic!("expected a root span and two summary spans");
+        };
+        for span in [summary, timed_out] {
+            assert_eq!(span.name, "agent.memory.summarize");
+            assert_eq!(span.parent_span_id, root.span_id);
+        }
+        assert_eq!(
+            value(summary, "gen_ai.usage.input_tokens"),
+            &Value::IntValue(3)
+        );
+        assert_eq!(
+            value(summary, "gen_ai.usage.output_tokens"),
+            &Value::IntValue(5)
+        );
+        assert_eq!(
+            value(timed_out, "tapestry.outcome"),
+            &Value::StringValue("timeout".into())
+        );
+        assert_eq!(
+            timed_out.status.as_ref().unwrap().code,
+            StatusCode::Error as i32
+        );
     }
 
     #[tokio::test]

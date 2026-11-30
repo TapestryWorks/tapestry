@@ -168,6 +168,40 @@ impl<'a> TurnContext<'a> {
         )
     }
 
+    pub(crate) async fn summarize_memory_batch<A: Agent + ?Sized>(
+        &mut self,
+        agent: &A,
+        request: ModelRequest,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<ModelResponse>, CoreError> {
+        let hook_ctx = self
+            .hook_ctx(Some(request.iteration))
+            .for_memory_compaction();
+        for middleware in agent.middlewares() {
+            middleware.before_model(&hook_ctx, &request.events).await?;
+        }
+
+        let span = self
+            .recorder
+            .trace_mut()
+            .map(|trace| trace.memory_summary(&self.config.model, request.iteration));
+        let result = tokio::time::timeout_at(deadline, agent.model().complete(request)).await;
+        if let Some((span, trace)) = span.zip(self.recorder.trace_mut()) {
+            match &result {
+                Ok(response) => trace.finish_model(span, response.as_ref().ok().map(|r| r.usage)),
+                Err(_) => trace.finish_step(span, "timeout"),
+            }
+        }
+
+        let Ok(Ok(response)) = result else {
+            return Ok(None);
+        };
+        for middleware in agent.middlewares() {
+            middleware.after_model(&hook_ctx, &response).await?;
+        }
+        Ok(Some(response))
+    }
+
     /// Queue a reminder; it is recorded by the next [`TurnContext::flush_reminders`].
     pub fn remind(&self, reminder: SystemReminder) {
         self.reminders.push(reminder);
@@ -394,8 +428,7 @@ pub trait Agent: Send + Sync {
         ctx.flush_reminders().await?;
         let mut events = ctx.recorder.model_events().await?;
         if let Some(policy) = ctx.config.memory_compression {
-            let (window, summary_usage) =
-                crate::memory::compact(ctx.recorder, self.model().as_ref(), events, policy).await?;
+            let (window, summary_usage) = crate::memory::compact(ctx, self, events, policy).await?;
             events = window;
             ctx.usage += summary_usage;
         }

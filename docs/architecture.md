@@ -376,8 +376,18 @@ configured, the agent measures completed turns and any previous summary at a
 model request boundary. When the trigger is exceeded, it chooses a suffix of
 whole completed turns and records a `HistoryCompacted` context event. The
 checkpoint contains the retained log position, an optional rolling summary,
-and the most recent environment snapshot that was evicted. LLM summaries use
-an isolated completion with an empty tool list.
+and the most recent environment snapshot that was evicted. LLM compaction
+processes older history in order, with up to 16 KiB of message text per
+request and a shared 30-second deadline for model calls. Large items may
+span multiple batches. Each batch uses the running summary from the prior
+batch and exposes no tools. If a batch fails, the checkpoint keeps recent
+whole turns and any previous checkpoint summary that fits.
+
+The model middleware hooks observe each summary batch.
+`HookCtx::is_memory_compaction()` identifies these calls. Hook reminders
+queued during compaction reach the next conversation request. Summary
+batches have separate `agent.memory.summarize` trace spans and do not
+advance the conversation's tool iteration counter.
 
 Later model snapshots start at the checkpoint's retained log position.
 The default formatter puts the summary and environment baseline before the

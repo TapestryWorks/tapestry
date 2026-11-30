@@ -143,6 +143,7 @@ async fn run(args: Args) -> Result<()> {
             .context("initialize trace diagnostics")?;
         Some(TraceReporter::new(destinations)?)
     };
+    let mut diagnostics = io::stderr();
     run_session(
         provider,
         agent_config,
@@ -151,11 +152,21 @@ async fn run(args: Args) -> Result<()> {
             .map(Ok)
             .chain(more_prompts.into_iter().flatten()),
         &cwd,
-        &mut io::stdout().lock(),
+        SessionOutput {
+            stdout: &mut io::stdout().lock(),
+            turn_errors: args
+                .interactive
+                .then_some(&mut diagnostics as &mut dyn Write),
+        },
         reporter,
         compression,
     )
     .await
+}
+
+struct SessionOutput<'a> {
+    stdout: &'a mut dyn Write,
+    turn_errors: Option<&'a mut dyn Write>,
 }
 
 async fn run_session(
@@ -163,7 +174,7 @@ async fn run_session(
     agent_config: config::AgentConfig,
     prompts: impl IntoIterator<Item = io::Result<String>>,
     cwd: &std::path::Path,
-    output: &mut impl Write,
+    mut output: SessionOutput<'_>,
     reporter: Option<TraceReporter>,
     memory_compression: Option<MemoryCompression>,
 ) -> Result<()> {
@@ -188,11 +199,13 @@ async fn run_session(
                 },
             })
             .await?;
+        let configured =
+            print_events(&mut events, &mut adapter, configure_id, output.stdout).await?;
+        if let Some(error) = submission_error(&configured) {
+            return Err(error);
+        }
         ensure!(
-            matches!(
-                print_events(&mut events, &mut adapter, configure_id, output).await?,
-                EventMsg::SessionConfigured(_)
-            ),
+            matches!(configured, EventMsg::SessionConfigured(_)),
             "agent did not acknowledge configuration"
         );
 
@@ -208,15 +221,22 @@ async fn run_session(
                     turn_id: None,
                 })
                 .await?;
+            let outcome =
+                print_events(&mut events, &mut adapter, submission, output.stdout).await?;
+            if let Some(error) = submission_error(&outcome) {
+                let Some(diagnostics) = output.turn_errors.as_deref_mut() else {
+                    return Err(error);
+                };
+                writeln!(diagnostics, "tapestry-cli: {error:#}").context("write turn error")?;
+                diagnostics.flush().context("flush turn error")?;
+                continue;
+            }
             ensure!(
-                matches!(
-                    print_events(&mut events, &mut adapter, submission, output).await?,
-                    EventMsg::TurnComplete(_)
-                ),
+                matches!(outcome, EventMsg::TurnComplete(_)),
                 "agent did not complete the turn"
             );
         }
-        write_events(output, adapter.finish())
+        write_events(output.stdout, adapter.finish())
     }
     .await;
 
@@ -233,7 +253,7 @@ async fn print_events(
     events: &mut EventSubscription,
     adapter: &mut CliEventAdapter,
     submission: SubmissionId,
-    output: &mut impl Write,
+    output: &mut dyn Write,
 ) -> Result<EventMsg> {
     while let Some(event) = events.next().await {
         let event = event.context("read agent event")?;
@@ -242,20 +262,36 @@ async fn print_events(
         }
         write_events(output, adapter.adapt(&event))?;
 
-        match event.msg {
-            EventMsg::SessionConfigured(_) | EventMsg::TurnComplete(_) => return Ok(event.msg),
-            EventMsg::Error(error) => bail!("agent reported an error: {}", error.message),
-            EventMsg::TurnAborted(aborted) => match aborted.message {
-                Some(message) => bail!("agent turn aborted ({:?}): {message}", aborted.reason),
-                None => bail!("agent turn aborted ({:?})", aborted.reason),
-            },
-            _ => {}
+        if matches!(
+            event.msg,
+            EventMsg::SessionConfigured(_)
+                | EventMsg::TurnComplete(_)
+                | EventMsg::Error(_)
+                | EventMsg::TurnAborted(_)
+        ) {
+            return Ok(event.msg);
         }
     }
     bail!("agent event stream closed before the submission finished")
 }
 
-fn write_events(output: &mut impl Write, entries: Vec<CliOutput>) -> Result<()> {
+fn submission_error(event: &EventMsg) -> Option<anyhow::Error> {
+    match event {
+        EventMsg::Error(error) => Some(anyhow::anyhow!(
+            "agent reported an error: {}",
+            error.message
+        )),
+        EventMsg::TurnAborted(aborted) => Some(match &aborted.message {
+            Some(message) => {
+                anyhow::anyhow!("agent turn aborted ({:?}): {message}", aborted.reason)
+            }
+            None => anyhow::anyhow!("agent turn aborted ({:?})", aborted.reason),
+        }),
+        _ => None,
+    }
+}
+
+fn write_events(output: &mut dyn Write, entries: Vec<CliOutput>) -> Result<()> {
     for entry in entries {
         writeln!(output, "{entry}").context("write agent output")?;
     }
@@ -402,23 +438,48 @@ mod tests {
             config::load(cwd.path(), None, args.agent.as_deref()).unwrap();
         let mut output = Vec::new();
 
+        let mut diagnostics = Vec::new();
+        let prompts = args
+            .prompt
+            .into_iter()
+            .chain(args.interactive.then(|| "continue after error".to_owned()))
+            .map(Ok);
+
         let (result, ()) = timeout(Duration::from_secs(10), async {
             tokio::join!(
                 run_session(
                     provider,
                     agent_config,
-                    [Ok(args.prompt.unwrap())],
+                    prompts,
                     cwd.path(),
-                    &mut output,
+                    SessionOutput {
+                        stdout: &mut output,
+                        turn_errors: args
+                            .interactive
+                            .then_some(&mut diagnostics as &mut dyn Write),
+                    },
                     None,
                     None,
                 ),
-                serve_completion(listener, responses, expected_system_prompt, expected_tools)
+                serve_completion(
+                    listener,
+                    responses,
+                    expected_system_prompt,
+                    expected_tools,
+                    args.interactive
+                )
             )
         })
         .await
         .unwrap();
 
+        if args.interactive {
+            let diagnostic = String::from_utf8(diagnostics).unwrap();
+            assert!(
+                diagnostic.contains("agent reported an error:"),
+                "{diagnostic}"
+            );
+        }
         assert!(!cwd.path().join("denied-marker").exists());
         let events = String::from_utf8(output)
             .unwrap()
@@ -645,11 +706,36 @@ mod tests {
         assert!(events.is_empty());
     }
 
+    #[tokio::test]
+    async fn interactive_session_continues_after_model_error() {
+        let answer = concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"continued\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (result, events) = run_with_args(
+            &["-a", "reviewer", "--interactive"],
+            "act as a reviewer",
+            vec![
+                http(
+                    "400 Bad Request",
+                    "application/json",
+                    "{\"error\":{\"message\":\"bad request\"}}",
+                ),
+                http("200 OK", "text/event-stream", answer),
+            ],
+        )
+        .await;
+        result.unwrap();
+        assert_eq!(events, ["continued"]);
+    }
+
     async fn serve_completion(
         listener: TcpListener,
         responses: Vec<String>,
         expected_system_prompt: &str,
         expected_tools: &[&str],
+        interactive: bool,
     ) {
         for (request_index, http) in responses.into_iter().enumerate() {
             let (socket, _) = listener.accept().await.unwrap();
@@ -731,6 +817,11 @@ mod tests {
                 message["role"] == "user" && message["content"] == "review this"
             }));
 
+            if interactive && request_index > 0 {
+                assert!(messages.iter().any(|message| {
+                    message["role"] == "user" && message["content"] == "continue after error"
+                }));
+            }
             socket.get_mut().write_all(http.as_bytes()).await.unwrap();
         }
     }
