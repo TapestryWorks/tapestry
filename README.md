@@ -15,6 +15,7 @@ This repository contains the first-version agent kernel inspired by [OpenAI Code
 | [`tapestry-adapter-agui`](crates/tapestry-adapter-agui) | Tapestry event stream to AG-UI 1.0 events |
 | [`tapestry-adapter-a2a`](crates/tapestry-adapter-a2a) | Tapestry event stream to A2A 1.0 streaming responses |
 | [`tapestry-cli`](crates/tapestry-cli) | Run one agent turn and stream its events in the terminal |
+| [`tapestry-server`](crates/tapestry-server) | Serve an agent over native Tapestry HTTP/SSE or A2A 1.0 HTTP+JSON |
 
 ## Pre-commit formatting
 
@@ -42,6 +43,66 @@ run `git config --local --unset core.hooksPath` before `pre-commit install`.
 cargo test --workspace
 cargo test -p tapestry-core
 ```
+
+### Serve an agent over HTTP
+
+Start both protocols with the mock model to try the API without credentials.
+
+```sh
+cargo run -p tapestry-server -- --mock --protocol msg,a2a
+```
+
+The server defaults to `127.0.0.1:8000` and the `msg` protocol. Pass
+`--protocol a2a` for A2A only. Use `--bind` to select a listener and
+`--base-url` to advertise a public A2A URL when running behind a reverse proxy.
+For a real model, omit `--mock`, set the provider API-key environment variable
+(e.g. `OPENAI_API_KEY`), and pass `--model` if you want a model other than
+`gpt-4o-mini`. Use `--model-endpoint` for an OpenAI-compatible base URL and
+`--system-prompt` to configure the agent's instructions.
+
+| Protocol | Route | Response |
+|----------|-------|----------|
+| Always available | `GET /healthz` | JSON liveness check |
+| `msg` | `POST /msg` | SSE containing native `Event` objects for a `start_turn` command |
+| `a2a` | `GET /.well-known/agent-card.json` | A2A Agent Card |
+| `a2a` | `POST /message:stream` | SSE containing A2A `StreamResponse` objects |
+| `a2a` | `POST /message:send` | Returns the final task, or the initial task with `configuration.returnImmediately` |
+| `a2a` | `GET /tasks/{id}` | Returns the current task state and artifacts |
+| `a2a` | `GET /tasks` | Lists the authenticated caller's tasks with pagination |
+| `a2a` | `POST /tasks/{id}:cancel` | Cancels a running task |
+| `a2a` | `POST /tasks/{id}:subscribe` | Streams updates for an existing running task |
+
+Native Tapestry request:
+
+```sh
+curl -N http://127.0.0.1:8000/msg \
+  -H 'Content-Type: application/json' \
+  -d '{"type":"start_turn","content":"Hello"}'
+```
+
+A2A 1.0 request:
+
+```sh
+curl -N http://127.0.0.1:8000/message:stream \
+  -H 'Content-Type: application/a2a+json' \
+  -H 'A2A-Version: 1.0' \
+  -d '{"message":{"messageId":"request-1","role":"ROLE_USER","parts":[{"text":"Hello"}]}}'
+```
+
+Each message starts an independent text turn in a new context. Use
+`A2A-Version: 1.0` or the `A2A-Version=1.0` query parameter. Closing a native or
+A2A message stream cancels its turn. Use `returnImmediately` for an A2A task that
+can continue in the background, then poll or subscribe using its ID.
+Disconnecting from a task subscription ends only that subscription.
+
+The server tracks up to 256 A2A tasks in memory and evicts the oldest terminal
+task when space is needed. Task state resets on restart. The standalone binary
+binds to loopback by default and starts with an empty tool registry. Anonymous
+callers can use task IDs to access their tasks and receive an empty task list.
+For shared deployments, mount `tapestry_server::router` behind trusted Axum
+authentication middleware that inserts an `A2aTaskPrincipal` request extension
+for each verified caller. Task access and listing are scoped to that principal.
+The router accepts a custom `ModelClient` and `ToolRegistry` when embedded.
 
 ### Run an agent from the command line
 

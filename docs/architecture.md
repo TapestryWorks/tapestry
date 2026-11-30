@@ -14,6 +14,7 @@ Tapestry is a composable Rust framework for building cross-platform AI agents. T
 | `tapestry-adapter-a2a` | — | Maps Tapestry events to the A2A 1.0 streaming response schema |
 | `tapestry-adapter-cli` | — | Filters and renders Tapestry events as human-readable command-line text (tool calls, tool results and assistant messages only) |
 | `tapestry-cli` | `codex-cli` | Loads model settings and an optional agent from YAML (default system prompt `You are a helpful assistant.`), submits one turn, and prints tool calls, tool results and assistant messages as text lines (via `tapestry-adapter-cli`) |
+| `tapestry-server` | — | Axum HTTP entry point for native event streams and A2A 1.0 text-message routes. Starts one Core thread per message and keeps an in-memory snapshot for A2A task operations. |
 
 Future crates (not in scope for ALGO-14):
 

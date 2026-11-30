@@ -6,6 +6,7 @@ members = [
     "crates/tapestry-adapter-a2a",
     "crates/tapestry-adapter-cli",
     "crates/tapestry-cli",
+    "crates/tapestry-server",
 ]
 resolver = "2"
 
@@ -40,6 +41,8 @@ rmcp = { version = "3.11", default-features = false, features = [
     "transport-streamable-http-client-reqwest",
 ] }
 futures-util = { version = "0.3", default-features = false }
+axum = "0.8"
+tower = "0.5"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde_yaml_ng = "0.10"
