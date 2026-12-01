@@ -651,3 +651,42 @@ async fn slow_a2a_stream_recovers_artifact_and_terminal_frames() {
         "TASK_STATE_COMPLETED"
     );
 }
+
+#[tokio::test]
+async fn native_session_routes_turn_events() {
+    let app = app(vec![Protocol::Msg]);
+    let send = |fields: Value| {
+        let mut input = json!({"type":"start_turn","content":"hello"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        app.clone().oneshot(post_msg("/msg", input))
+    };
+    async fn events(response: Response) -> Vec<Event> {
+        assert_eq!(response.status(), StatusCode::OK);
+        sse_data(&body(response).await)
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect()
+    }
+    let first = events(send(json!({})).await.unwrap()).await;
+    let session = first[0].thread_id;
+    let second = events(send(json!({"session_id":session})).await.unwrap()).await;
+    assert_eq!(second[0].thread_id, session);
+    assert_ne!(first[0].turn_id, second[0].turn_id);
+    assert!(second[0].log_position > first.last().unwrap().log_position);
+    let task = TurnId::new();
+    let third = events(
+        send(json!({"session_id":session,"task_id":task}))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(third
+        .iter()
+        .all(|e| e.thread_id == session && e.turn_id == Some(task)));
+    assert_eq!(
+        send(json!({"task_id":task})).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+}

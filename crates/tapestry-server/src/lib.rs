@@ -18,10 +18,10 @@ use axum::{
 };
 use clap::ValueEnum;
 use futures_util::{Stream, StreamExt};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tapestry_core::{ModelClient, ToolRegistry};
-use tapestry_protocol::{Command, ThreadSettings};
+use tapestry_core::{EventStore, InMemoryEventStore, ModelClient, ToolRegistry};
+use tapestry_protocol::{Command, ThreadId, ThreadSettings, TurnId};
 use url::Url;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -51,6 +51,8 @@ struct ServerState {
     model: Arc<dyn ModelClient>,
     tools: Arc<ToolRegistry>,
     tasks: Arc<tasks::TaskStore>,
+    store: Arc<dyn EventStore>,
+    active: Arc<std::sync::Mutex<std::collections::HashSet<ThreadId>>>,
 }
 
 /// Build an Axum router hosting the selected protocols.
@@ -58,6 +60,15 @@ pub fn router(
     config: ServerConfig,
     model: Arc<dyn ModelClient>,
     tools: Arc<ToolRegistry>,
+) -> Router {
+    router_with_store(config, model, tools, Arc::new(InMemoryEventStore::new()))
+}
+
+pub fn router_with_store(
+    config: ServerConfig,
+    model: Arc<dyn ModelClient>,
+    tools: Arc<ToolRegistry>,
+    store: Arc<dyn EventStore>,
 ) -> Router {
     let mut app = Router::new().route("/healthz", get(|| async { Json(json!({"status": "ok"})) }));
     if config.protocols.contains(&Protocol::Msg) {
@@ -70,15 +81,29 @@ pub fn router(
         config,
         model,
         tools,
+        store,
+        active: Default::default(),
         tasks: Arc::new(tasks::TaskStore::default()),
     })
 }
 
+#[derive(Deserialize)]
+struct NativeRequest {
+    session_id: Option<ThreadId>,
+    task_id: Option<TurnId>,
+    #[serde(flatten)]
+    command: Command,
+}
+
 async fn native_msg(
     State(state): State<ServerState>,
-    request: Result<Json<Command>, JsonRejection>,
+    request: Result<Json<NativeRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    let Json(command) = request.map_err(ApiError::from)?;
+    let Json(NativeRequest {
+        session_id,
+        task_id,
+        mut command,
+    }) = request.map_err(ApiError::from)?;
     let Command::StartTurn { content, name, .. } = &command else {
         return Err(ApiError::bad_request("expected a start_turn command"));
     };
@@ -93,7 +118,16 @@ async fn native_msg(
             "name must be non-empty and on one line",
         ));
     }
-    let turn = state.start(command).await?;
+    if task_id.is_some() && session_id.is_none() {
+        return Err(ApiError::bad_request("task_id requires session_id"));
+    }
+    if let Command::StartTurn { turn_id, .. } = &mut command {
+        if task_id.is_some() && turn_id.is_some() && task_id != *turn_id {
+            return Err(ApiError::bad_request("task_id and turn_id disagree"));
+        }
+        *turn_id = task_id.or(*turn_id);
+    }
+    let turn = state.start_native(command, session_id).await?;
     Ok(sse(turn.events()))
 }
 

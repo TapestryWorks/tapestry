@@ -6,7 +6,7 @@ use tapestry_core::{
     GenaiProviderConfig, MockModelClient, ModelClient, OpenAiChatModel, ToolRegistry,
 };
 use tapestry_protocol::ThreadSettings;
-use tapestry_server::{router, Protocol, ServerConfig};
+use tapestry_server::{router_with_store, Protocol, ServerConfig};
 use tokio::net::TcpListener;
 use url::Url;
 
@@ -15,6 +15,10 @@ use url::Url;
 struct Args {
     #[arg(long, default_value = "127.0.0.1:8000")]
     bind: SocketAddr,
+
+    /// SQLite event log for native agent sessions.
+    #[arg(long, default_value = "tapestry-events.sqlite3")]
+    event_db: std::path::PathBuf,
 
     /// Enable one or more protocols (comma-separated or repeatable).
     #[arg(long, value_enum, value_delimiter = ',', default_value = "msg")]
@@ -90,7 +94,12 @@ async fn main() -> Result<()> {
     tracing::info!(%address, protocols = ?config.protocols, "Tapestry server listening");
     axum::serve(
         listener,
-        router(config, model, Arc::new(ToolRegistry::new())),
+        router_with_store(
+            config,
+            model,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(tapestry_core::SqliteEventStore::open(args.event_db).await?),
+        ),
     )
     .with_graceful_shutdown(async {
         if let Err(error) = tokio::signal::ctrl_c().await {

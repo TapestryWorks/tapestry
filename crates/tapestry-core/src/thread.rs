@@ -20,6 +20,42 @@ use crate::store::{EventStore, EventSubscription, InMemoryEventStore};
 use crate::telemetry::TraceReporter;
 use crate::tool::ToolRegistry;
 
+/// Routing identity shared by an agent and the agents it invokes in one turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct TurnIdentity {
+    pub session_id: ThreadId,
+    pub task_id: TurnId,
+}
+
+tokio::task_local! { static ACTIVE_TURN: TurnIdentity; }
+
+impl TurnIdentity {
+    /// Capture before spawning independent work or serializing a downstream request.
+    pub fn current() -> Option<Self> {
+        ACTIVE_TURN.try_with(|identity| *identity).ok()
+    }
+
+    /// Run a child agent against its own event store with the parent's identifiers.
+    pub async fn start_child(
+        self,
+        builder: ThreadBuilder,
+        settings: tapestry_protocol::ThreadSettings,
+        content: String,
+        name: Option<String>,
+    ) -> Result<(TapestryThread, ThreadHandle, SubmissionId), CoreError> {
+        let (thread, handle) = builder.resume(self.session_id).await?;
+        handle.submit(Command::UpdateSettings { settings }).await?;
+        let submission = handle
+            .submit(Command::StartTurn {
+                content,
+                name,
+                turn_id: Some(self.task_id),
+            })
+            .await?;
+        Ok((thread, handle, submission))
+    }
+}
+
 const DEFAULT_CHANNEL_CAPACITY: usize = 64;
 
 /// Per-thread session state owned by the worker task. History is not kept
@@ -312,8 +348,15 @@ async fn process_submission(
 
             let turn_id = turn_id.unwrap_or_else(TurnId::new);
             session.active_turn = Some(turn_id);
-            let run_result = agent_loop
-                .forward(recorder, turn_id, content, name, &session.config)
+            let identity = TurnIdentity {
+                session_id: recorder.thread_id(),
+                task_id: turn_id,
+            };
+            let run_result = ACTIVE_TURN
+                .scope(
+                    identity,
+                    agent_loop.forward(recorder, turn_id, content, name, &session.config),
+                )
                 .await;
             session.active_turn.take();
             run_result?;
