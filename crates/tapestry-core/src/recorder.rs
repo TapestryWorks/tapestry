@@ -7,7 +7,7 @@ use tapestry_protocol::{ConversationItem, Event, EventMsg, SubmissionId, ThreadI
 use crate::clock::Clock;
 use crate::error::CoreError;
 use crate::formatter::formatter_trait::ConversationProjection;
-use crate::store::{EventStore, NewEvent};
+use crate::store::{EventStore, NewEvent, SessionLease};
 use crate::telemetry::TurnTrace;
 
 /// Records a thread's events and keeps its history projection current.
@@ -22,6 +22,7 @@ pub struct Recorder {
     submission_id: SubmissionId,
     turn_id: Option<TurnId>,
     trace: Option<TurnTrace>,
+    lease: Option<SessionLease>,
 }
 
 impl Recorder {
@@ -44,7 +45,16 @@ impl Recorder {
             submission_id: SubmissionId::new(),
             turn_id: None,
             trace: None,
+            lease: None,
         }
+    }
+
+    pub(crate) fn set_lease(&mut self, lease: Option<SessionLease>) {
+        self.lease = lease;
+    }
+
+    pub(crate) fn managed(&self) -> bool {
+        self.lease.is_some()
     }
 
     pub fn thread_id(&self) -> ThreadId {
@@ -121,7 +131,7 @@ impl Recorder {
     pub async fn record(&mut self, msg: EventMsg) -> Result<Event, CoreError> {
         let event = self
             .store
-            .append(
+            .append_leased(
                 self.thread_id,
                 NewEvent {
                     id: self.submission_id,
@@ -129,6 +139,7 @@ impl Recorder {
                     timestamp_ms: self.clock.unix_millis(),
                     msg,
                 },
+                self.lease.clone(),
             )
             .await?;
         self.projection.apply(&event);

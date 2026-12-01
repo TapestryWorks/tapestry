@@ -8,6 +8,8 @@ pub enum CoreError {
     NotConfigured,
     #[error("turn already in progress")]
     TurnInProgress,
+    #[error("task already exists in this agent session")]
+    DuplicateTask,
     #[error("no turn in progress")]
     NoTurnInProgress,
     #[error("model error: {0}")]

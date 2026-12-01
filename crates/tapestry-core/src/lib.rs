@@ -60,11 +60,11 @@ pub use recall::RECALL_HISTORY_TOOL_NAME;
 pub use recorder::Recorder;
 pub use skills::LOAD_SKILL_TOOL_NAME;
 pub use store::{
-    EventStore, EventSubscription, InMemoryEventStore, NewEvent, SqliteEventStore,
-    SubscriptionSource,
+    EventStore, EventSubscription, InMemoryEventStore, NamespacedEventStore, NewEvent,
+    SessionLease, SqliteEventStore, SubscriptionSource,
 };
 pub use telemetry::{TraceDestination, TraceReporter};
-pub use thread::{TapestryThread, ThreadBuilder, ThreadHandle};
+pub use thread::{TapestryThread, ThreadBuilder, ThreadHandle, TurnIdentity};
 pub use tool::{EchoTool, Tool, ToolRegistry};
 
 #[cfg(test)]

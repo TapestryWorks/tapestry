@@ -132,6 +132,14 @@ impl<'a> TurnContext<'a> {
         }
     }
 
+    /// Capture routing identity for downstream requests or spawned work.
+    pub fn identity(&self) -> crate::TurnIdentity {
+        crate::TurnIdentity {
+            session_id: self.recorder.thread_id(),
+            task_id: self.turn_id,
+        }
+    }
+
     /// Default first scheduler step for [`TurnContext::iteration`]; queues a limit reminder when tools are disallowed.
     pub fn default_initial_step(&self) -> TurnStep {
         Self::initial_call_model_step(self.iteration(), self.config, &self.reminders)

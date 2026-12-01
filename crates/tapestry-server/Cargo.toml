@@ -24,5 +24,6 @@ tapestry-core = { path = "../tapestry-core" }
 tapestry-protocol.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 async-trait.workspace = true
 tower = { workspace = true, features = ["util"] }

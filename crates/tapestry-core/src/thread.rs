@@ -16,9 +16,56 @@ use crate::error::CoreError;
 use crate::formatter::formatter_trait::ConversationProjection;
 use crate::model::ModelClient;
 use crate::recorder::Recorder;
-use crate::store::{EventStore, EventSubscription, InMemoryEventStore};
+use crate::store::{
+    EventStore, EventSubscription, InMemoryEventStore, NamespacedEventStore, SessionLease,
+};
 use crate::telemetry::TraceReporter;
 use crate::tool::ToolRegistry;
+
+/// Routing identity shared by an agent and the agents it invokes in one turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnIdentity {
+    pub session_id: ThreadId,
+    pub task_id: TurnId,
+}
+
+tokio::task_local! { static ACTIVE_TURN: TurnIdentity; }
+
+impl TurnIdentity {
+    /// Capture before spawning independent work or serializing a downstream request.
+    pub fn current() -> Option<Self> {
+        ACTIVE_TURN.try_with(|identity| *identity).ok()
+    }
+
+    /// Explicitly propagate the identity into independently spawned work.
+    pub async fn scope<F: std::future::Future>(self, future: F) -> F::Output {
+        ACTIVE_TURN.scope(self, future).await
+    }
+
+    /// Run a child agent in an explicitly named namespace with the parent's identifiers.
+    pub async fn start_child(
+        self,
+        builder: ThreadBuilder,
+        settings: tapestry_protocol::ThreadSettings,
+        content: String,
+        name: Option<String>,
+    ) -> Result<(TapestryThread, ThreadHandle, SubmissionId), CoreError> {
+        if builder.namespace.is_none() {
+            return Err(CoreError::InvalidInput(
+                "child agent requires an explicit agent namespace".into(),
+            ));
+        }
+        builder
+            .start_session(
+                Some(self.session_id),
+                Some(self.task_id),
+                settings,
+                content,
+                name,
+            )
+            .await
+    }
+}
 
 const DEFAULT_CHANNEL_CAPACITY: usize = 64;
 
@@ -84,9 +131,71 @@ pub struct ThreadBuilder {
     agent_loop: Option<AgentLoop>,
     trace_reporter: Option<TraceReporter>,
     history_recall: bool,
+    namespace: Option<String>,
 }
 
 impl ThreadBuilder {
+    /// Restore a session before submitting a turn. Share the event store across calls.
+    pub async fn start_session(
+        self,
+        session_id: Option<ThreadId>,
+        task_id: Option<TurnId>,
+        settings: tapestry_protocol::ThreadSettings,
+        content: String,
+        name: Option<String>,
+    ) -> Result<(TapestryThread, ThreadHandle, SubmissionId), CoreError> {
+        let (thread, handle, _) = self.prepare_session(session_id, task_id).await?;
+        handle.submit(Command::UpdateSettings { settings }).await?;
+        let submission = handle
+            .submit(Command::StartTurn {
+                content,
+                name,
+                turn_id: task_id,
+            })
+            .await?;
+        Ok((thread, handle, submission))
+    }
+
+    /// Prepare one managed session under an execution lease, before submitting
+    /// commands. Returns the last persisted position for a live-only subscription.
+    pub async fn prepare_session(
+        mut self,
+        session_id: Option<ThreadId>,
+        task_id: Option<TurnId>,
+    ) -> Result<(TapestryThread, ThreadHandle, u64), CoreError> {
+        if session_id.is_none() && task_id.is_some() {
+            return Err(CoreError::InvalidInput("task_id requires session_id".into()));
+        }
+        self.apply_namespace();
+        let id = session_id.unwrap_or_else(ThreadId::new);
+        let lease = self.store.acquire_session(id).await?;
+        let events = if session_id.is_some() {
+            self.store.read_after(id, 0).await?
+        } else {
+            Vec::new()
+        };
+        if task_id.is_some_and(|id| events.iter().any(|event| event.turn_id == Some(id))) {
+            return Err(CoreError::DuplicateTask);
+        }
+        let cursor = events.last().map_or(0, |event| event.log_position);
+        let projection = ConversationProjection::fold(&events);
+        let (thread, handle) = self.start(id, projection, Some(lease));
+        Ok((thread, handle, cursor))
+    }
+
+    fn apply_namespace(&mut self) {
+        if let Some(namespace) = self.namespace.take() {
+            self.store = Arc::new(NamespacedEventStore::new(self.store.clone(), &namespace));
+        }
+    }
+
+    /// Stable, caller-controlled agent/tenant namespace. Use a distinct name
+    /// for each agent sharing a backend. Managed sessions preserve public IDs.
+    pub fn agent_namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
@@ -116,27 +225,31 @@ impl ThreadBuilder {
     }
 
     /// Start a new thread. Must be called within a Tokio runtime.
-    pub fn spawn(self) -> (TapestryThread, ThreadHandle) {
-        self.start(ThreadId::new(), ConversationProjection::new())
+    pub fn spawn(mut self) -> (TapestryThread, ThreadHandle) {
+        self.apply_namespace();
+        self.start(ThreadId::new(), ConversationProjection::new(), None)
     }
 
     /// Continue an existing thread from its event log: history is folded from
     /// the log and new events continue their log positions. Settings are not
     /// stored in the log, so the resumed thread is unconfigured until
-    /// `UpdateSettings`.
+    /// `UpdateSettings`. This low-level API requires caller-side exclusivity;
+    /// use `prepare_session` or `start_session` for managed execution.
     pub async fn resume(
-        self,
+        mut self,
         thread_id: ThreadId,
     ) -> Result<(TapestryThread, ThreadHandle), CoreError> {
+        self.apply_namespace();
         let events = self.store.read_after(thread_id, 0).await?;
         let projection = ConversationProjection::fold(&events);
-        Ok(self.start(thread_id, projection))
+        Ok(self.start(thread_id, projection, None))
     }
 
     fn start(
         self,
         thread_id: ThreadId,
         projection: ConversationProjection,
+        lease: Option<SessionLease>,
     ) -> (TapestryThread, ThreadHandle) {
         let (submission_tx, submission_rx) = mpsc::channel(DEFAULT_CHANNEL_CAPACITY);
         let handle = ThreadHandle {
@@ -144,8 +257,9 @@ impl ThreadBuilder {
             submission_tx,
             store: self.store.clone(),
         };
-        let recorder =
+        let mut recorder =
             Recorder::with_projection(self.store, self.clock.clone(), thread_id, projection);
+        recorder.set_lease(lease);
         let agent_loop = match self.agent_loop {
             Some(agent_loop) => agent_loop,
             None => AgentLoop::with_clock(self.model, self.tools, self.clock),
@@ -187,6 +301,7 @@ impl TapestryThread {
             agent_loop: None,
             trace_reporter: None,
             history_recall: false,
+            namespace: None,
         }
     }
 
@@ -310,10 +425,27 @@ async fn process_submission(
                 validate_user_name(name)?;
             }
 
+            if let Some(id) = turn_id.filter(|_| recorder.managed()) {
+                if recorder
+                    .events()
+                    .await?
+                    .iter()
+                    .any(|event| event.turn_id == Some(id))
+                {
+                    return Err(CoreError::DuplicateTask);
+                }
+            }
             let turn_id = turn_id.unwrap_or_else(TurnId::new);
             session.active_turn = Some(turn_id);
-            let run_result = agent_loop
-                .forward(recorder, turn_id, content, name, &session.config)
+            let identity = TurnIdentity {
+                session_id: recorder.thread_id(),
+                task_id: turn_id,
+            };
+            let run_result = ACTIVE_TURN
+                .scope(
+                    identity,
+                    agent_loop.forward(recorder, turn_id, content, name, &session.config),
+                )
                 .await;
             session.active_turn.take();
             run_result?;
@@ -1624,5 +1756,101 @@ mod tests {
         let mut c = Client::new(handle).await;
         let events = c.turn("again", None).await;
         assert!(matches!(events.last().unwrap().msg, EventMsg::Error(_)));
+    }
+}
+
+#[cfg(test)]
+mod managed_session_tests {
+    use super::*;
+    use crate::MockModelClient;
+    use tapestry_protocol::ThreadSettings;
+
+    fn builder(store: Arc<dyn EventStore>, agent: &str) -> ThreadBuilder {
+        TapestryThread::builder(Arc::new(MockModelClient), Arc::new(ToolRegistry::new()))
+            .event_store(store)
+            .agent_namespace(agent)
+    }
+
+    fn settings() -> ThreadSettings {
+        ThreadSettings {
+            model: Some("mock-model".into()),
+            include_time_context: Some(false),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn child_inherits_identity_without_inheriting_parent_history() {
+        let store = Arc::new(InMemoryEventStore::new());
+        let session_id = ThreadId::new();
+        let task_id = TurnId::new();
+        let identity = TurnIdentity {
+            session_id,
+            task_id,
+        };
+        let (parent, parent_handle, submission) = builder(store.clone(), "parent")
+            .start_session(
+                Some(session_id),
+                Some(task_id),
+                settings(),
+                "parent secret".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        let mut events = parent_handle.subscribe(0).await.unwrap();
+        events.collect_events_for(submission).await.unwrap();
+        assert!(matches!(
+            builder(store.clone(), "parent")
+                .prepare_session(Some(session_id), None)
+                .await,
+            Err(CoreError::TurnInProgress)
+        ));
+        let (child, child_handle, submission) = identity
+            .start_child(
+                builder(store.clone(), "child"),
+                settings(),
+                "child message".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        let mut events = child_handle.subscribe(0).await.unwrap();
+        let events = events.collect_events_for(submission).await.unwrap();
+        let users: Vec<_> = events
+            .iter()
+            .filter_map(|event| match &event.msg {
+                EventMsg::UserMessage(message) => Some(message.content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users, ["child message"]);
+        assert!(events
+            .iter()
+            .filter(|event| event.id == submission)
+            .all(|event| event.thread_id == session_id && event.turn_id == Some(task_id)));
+        drop(child_handle);
+        child.join().await.unwrap();
+        drop(parent_handle);
+        parent.join().await.unwrap();
+        assert!(matches!(
+            builder(store, "parent")
+                .prepare_session(Some(session_id), Some(task_id))
+                .await,
+            Err(CoreError::DuplicateTask)
+        ));
+    }
+
+    #[tokio::test]
+    async fn identity_can_be_explicitly_propagated_to_spawned_work() {
+        let identity = TurnIdentity {
+            session_id: ThreadId::new(),
+            task_id: TurnId::new(),
+        };
+        let observed = tokio::spawn(identity.scope(async { TurnIdentity::current() }))
+            .await
+            .unwrap();
+        assert_eq!(observed, Some(identity));
+        assert_eq!(TurnIdentity::current(), None);
     }
 }
