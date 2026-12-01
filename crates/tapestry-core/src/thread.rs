@@ -16,12 +16,14 @@ use crate::error::CoreError;
 use crate::formatter::formatter_trait::ConversationProjection;
 use crate::model::ModelClient;
 use crate::recorder::Recorder;
-use crate::store::{EventStore, EventSubscription, InMemoryEventStore};
+use crate::store::{
+    EventStore, EventSubscription, InMemoryEventStore, NamespacedEventStore, SessionLease,
+};
 use crate::telemetry::TraceReporter;
 use crate::tool::ToolRegistry;
 
 /// Routing identity shared by an agent and the agents it invokes in one turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TurnIdentity {
     pub session_id: ThreadId,
     pub task_id: TurnId,
@@ -35,7 +37,12 @@ impl TurnIdentity {
         ACTIVE_TURN.try_with(|identity| *identity).ok()
     }
 
-    /// Run a child agent against its own event store with the parent's identifiers.
+    /// Explicitly propagate the identity into independently spawned work.
+    pub async fn scope<F: std::future::Future>(self, future: F) -> F::Output {
+        ACTIVE_TURN.scope(self, future).await
+    }
+
+    /// Run a child agent in an explicitly named namespace with the parent's identifiers.
     pub async fn start_child(
         self,
         builder: ThreadBuilder,
@@ -43,6 +50,11 @@ impl TurnIdentity {
         content: String,
         name: Option<String>,
     ) -> Result<(TapestryThread, ThreadHandle, SubmissionId), CoreError> {
+        if builder.namespace.is_none() {
+            return Err(CoreError::InvalidInput(
+                "child agent requires an explicit agent namespace".into(),
+            ));
+        }
         builder
             .start_session(
                 Some(self.session_id),
@@ -119,6 +131,7 @@ pub struct ThreadBuilder {
     agent_loop: Option<AgentLoop>,
     trace_reporter: Option<TraceReporter>,
     history_recall: bool,
+    namespace: Option<String>,
 }
 
 impl ThreadBuilder {
@@ -131,15 +144,7 @@ impl ThreadBuilder {
         content: String,
         name: Option<String>,
     ) -> Result<(TapestryThread, ThreadHandle, SubmissionId), CoreError> {
-        let (thread, handle) = match (session_id, task_id) {
-            (Some(id), _) => self.resume(id).await?,
-            (None, None) => self.spawn(),
-            (None, Some(_)) => {
-                return Err(CoreError::InvalidInput(
-                    "task_id requires session_id".into(),
-                ))
-            }
-        };
+        let (thread, handle, _) = self.prepare_session(session_id, task_id).await?;
         handle.submit(Command::UpdateSettings { settings }).await?;
         let submission = handle
             .submit(Command::StartTurn {
@@ -149,6 +154,42 @@ impl ThreadBuilder {
             })
             .await?;
         Ok((thread, handle, submission))
+    }
+
+    /// Prepare one managed session under an execution lease, before submitting
+    /// commands. Returns the last persisted position for a live-only subscription.
+    pub async fn prepare_session(
+        mut self,
+        session_id: Option<ThreadId>,
+        task_id: Option<TurnId>,
+    ) -> Result<(TapestryThread, ThreadHandle, u64), CoreError> {
+        if session_id.is_none() && task_id.is_some() {
+            return Err(CoreError::InvalidInput("task_id requires session_id".into()));
+        }
+        if let Some(namespace) = self.namespace.take() {
+            self.store = Arc::new(NamespacedEventStore::new(self.store, &namespace));
+        }
+        let id = session_id.unwrap_or_else(ThreadId::new);
+        let lease = self.store.acquire_session(id).await?;
+        let events = if session_id.is_some() {
+            self.store.read_after(id, 0).await?
+        } else {
+            Vec::new()
+        };
+        if task_id.is_some_and(|id| events.iter().any(|event| event.turn_id == Some(id))) {
+            return Err(CoreError::DuplicateTask);
+        }
+        let cursor = events.last().map_or(0, |event| event.log_position);
+        let projection = ConversationProjection::fold(&events);
+        let (thread, handle) = self.start(id, projection, Some(lease));
+        Ok((thread, handle, cursor))
+    }
+
+    /// Stable, caller-controlled agent/tenant namespace. Use a distinct name
+    /// for each agent sharing a backend. Managed sessions preserve public IDs.
+    pub fn agent_namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
     }
 
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
@@ -181,7 +222,7 @@ impl ThreadBuilder {
 
     /// Start a new thread. Must be called within a Tokio runtime.
     pub fn spawn(self) -> (TapestryThread, ThreadHandle) {
-        self.start(ThreadId::new(), ConversationProjection::new())
+        self.start(ThreadId::new(), ConversationProjection::new(), None)
     }
 
     /// Continue an existing thread from its event log: history is folded from
@@ -194,13 +235,14 @@ impl ThreadBuilder {
     ) -> Result<(TapestryThread, ThreadHandle), CoreError> {
         let events = self.store.read_after(thread_id, 0).await?;
         let projection = ConversationProjection::fold(&events);
-        Ok(self.start(thread_id, projection))
+        Ok(self.start(thread_id, projection, None))
     }
 
     fn start(
         self,
         thread_id: ThreadId,
         projection: ConversationProjection,
+        lease: Option<SessionLease>,
     ) -> (TapestryThread, ThreadHandle) {
         let (submission_tx, submission_rx) = mpsc::channel(DEFAULT_CHANNEL_CAPACITY);
         let handle = ThreadHandle {
@@ -208,8 +250,9 @@ impl ThreadBuilder {
             submission_tx,
             store: self.store.clone(),
         };
-        let recorder =
+        let mut recorder =
             Recorder::with_projection(self.store, self.clock.clone(), thread_id, projection);
+        recorder.set_lease(lease);
         let agent_loop = match self.agent_loop {
             Some(agent_loop) => agent_loop,
             None => AgentLoop::with_clock(self.model, self.tools, self.clock),
@@ -251,6 +294,7 @@ impl TapestryThread {
             agent_loop: None,
             trace_reporter: None,
             history_recall: false,
+            namespace: None,
         }
     }
 
@@ -374,6 +418,16 @@ async fn process_submission(
                 validate_user_name(name)?;
             }
 
+            if let Some(id) = turn_id.filter(|_| recorder.managed()) {
+                if recorder
+                    .events()
+                    .await?
+                    .iter()
+                    .any(|event| event.turn_id == Some(id))
+                {
+                    return Err(CoreError::DuplicateTask);
+                }
+            }
             let turn_id = turn_id.unwrap_or_else(TurnId::new);
             session.active_turn = Some(turn_id);
             let identity = TurnIdentity {

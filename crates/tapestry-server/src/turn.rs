@@ -18,7 +18,7 @@ pub(crate) struct Turn {
     store: Arc<dyn EventStore>,
     cursor: u64,
     tail: Option<std::vec::IntoIter<Event>>,
-    _lease: Option<SessionLease>,
+    native: bool,
 }
 
 struct AbortOnDrop(Option<AbortHandle>);
@@ -31,20 +31,13 @@ impl Drop for AbortOnDrop {
     }
 }
 
-struct SessionLease {
-    active: Arc<std::sync::Mutex<std::collections::HashSet<ThreadId>>>,
-    id: ThreadId,
-}
-
-impl Drop for SessionLease {
-    fn drop(&mut self) {
-        self.active.lock().unwrap().remove(&self.id);
-    }
-}
-
 impl ServerState {
     pub(crate) async fn start(&self, command: Command) -> Result<Turn, ApiError> {
-        self.start_with(command, None, Arc::new(InMemoryEventStore::new()), false)
+        let store = Arc::new(InMemoryEventStore::new());
+        let (thread, handle) = TapestryThread::builder(self.model.clone(), self.tools.clone())
+            .event_store(store.clone())
+            .spawn();
+        self.submit_turn(thread, handle, command, 0, store, false)
             .await
     }
 
@@ -52,51 +45,40 @@ impl ServerState {
         &self,
         command: Command,
         session: Option<ThreadId>,
+        principal: Option<String>,
     ) -> Result<Turn, ApiError> {
-        self.start_with(command, session, self.store.clone(), true)
+        let Command::StartTurn { turn_id, .. } = &command else {
+            return Err(ApiError::bad_request("expected a start_turn command"));
+        };
+        // Encode the tuple unambiguously, including anonymous vs authenticated.
+        let namespace = serde_json::to_string(&("native", &self.agent_id, principal))
+            .map_err(|_| ApiError::internal())?;
+        let store: Arc<dyn EventStore> = Arc::new(tapestry_core::NamespacedEventStore::new(
+            self.store.clone(),
+            &namespace,
+        ));
+        let (thread, handle, cursor) =
+            TapestryThread::builder(self.model.clone(), self.tools.clone())
+                .event_store(store.clone())
+                .prepare_session(session, *turn_id)
+                .await
+                .map_err(core_failure)?;
+        self.submit_turn(thread, handle, command, cursor, store, true)
             .await
     }
 
-    async fn start_with(
+    async fn submit_turn(
         &self,
+        thread: TapestryThread,
+        handle: tapestry_core::ThreadHandle,
         command: Command,
-        session: Option<ThreadId>,
+        cursor: u64,
         store: Arc<dyn EventStore>,
         native: bool,
     ) -> Result<Turn, ApiError> {
-        let builder = TapestryThread::builder(self.model.clone(), self.tools.clone())
-            .event_store(store.clone());
-        let acquire = |id| {
-            if !self.active.lock().unwrap().insert(id) {
-                return Err(ApiError {
-                    status: axum::http::StatusCode::CONFLICT,
-                    message: "session already has an active turn".into(),
-                });
-            }
-            Ok(SessionLease {
-                active: self.active.clone(),
-                id,
-            })
-        };
-        let (thread, handle, lease, cursor) = match session {
-            Some(id) => {
-                let lease = acquire(id)?;
-                let cursor = store
-                    .read_before(id, u64::MAX, 1)
-                    .await
-                    .map_err(core_failure)?
-                    .first()
-                    .map_or(0, |e| e.log_position);
-                let (thread, handle) = builder.resume(id).await.map_err(core_failure)?;
-                (thread, handle, Some(lease), cursor)
-            }
-            None => {
-                let (thread, handle) = builder.spawn();
-                let lease = native.then(|| acquire(thread.thread_id())).transpose()?;
-                (thread, handle, lease, 0)
-            }
-        };
-        let abort = AbortOnDrop(Some(thread.abort_handle()));
+        // A native session is durable work, independent of the SSE connection.
+        // A2A preserves its existing cancellation semantics.
+        let abort = AbortOnDrop((!native).then(|| thread.abort_handle()));
         let thread_id = thread.thread_id();
         let events = handle.subscribe(cursor).await.map_err(core_failure)?;
         handle
@@ -117,7 +99,7 @@ impl ServerState {
             store,
             cursor,
             tail: None,
-            _lease: lease,
+            native,
         })
     }
 }
@@ -139,6 +121,11 @@ impl Turn {
             });
             if terminal {
                 turn.abort.0 = None;
+                // Do not expose completion until the native worker has released
+                // its execution lease. A tail replay already joined the worker.
+                if turn.native && turn.tail.is_none() {
+                    let _ = (&mut turn.worker).await;
+                }
             }
             let done = terminal || result.is_err();
             Some((result, (!done).then_some(turn)))
@@ -182,6 +169,15 @@ impl Turn {
 }
 
 fn core_failure(error: CoreError) -> ApiError {
-    tracing::error!(%error, "agent event transport failed");
-    ApiError::internal()
+    match error {
+        CoreError::TurnInProgress | CoreError::DuplicateTask => ApiError {
+            status: axum::http::StatusCode::CONFLICT,
+            message: error.to_string(),
+        },
+        CoreError::InvalidInput(message) => ApiError::bad_request(message),
+        error => {
+            tracing::error!(%error, "agent event transport failed");
+            ApiError::internal()
+        }
+    }
 }

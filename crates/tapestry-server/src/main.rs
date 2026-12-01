@@ -6,7 +6,7 @@ use tapestry_core::{
     GenaiProviderConfig, MockModelClient, ModelClient, OpenAiChatModel, ToolRegistry,
 };
 use tapestry_protocol::ThreadSettings;
-use tapestry_server::{router_with_store, Protocol, ServerConfig};
+use tapestry_server::{router_with_agent_store, Protocol, ServerConfig};
 use tokio::net::TcpListener;
 use url::Url;
 
@@ -15,6 +15,15 @@ use url::Url;
 struct Args {
     #[arg(long, default_value = "127.0.0.1:8000")]
     bind: SocketAddr,
+
+    /// Stable ID for the agent when multiple servers share the event database.
+    #[arg(long, default_value = "native")]
+    agent_id: String,
+
+    /// Explicitly allow unauthenticated native sessions on a non-loopback bind.
+    /// Only use behind a trusted access boundary, not as a multi-user service.
+    #[arg(long)]
+    allow_unauthenticated_remote: bool,
 
     /// SQLite event log for native agent sessions.
     #[arg(long, default_value = "tapestry-events.sqlite3")]
@@ -51,6 +60,13 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
+    ensure!(
+        !args.protocol.contains(&Protocol::Msg)
+            || args.bind.ip().is_loopback()
+            || args.allow_unauthenticated_remote,
+        "native sessions require a trusted local bind or --allow-unauthenticated-remote"
+    );
+    ensure!(!args.agent_id.trim().is_empty(), "agent ID must not be empty");
     let listener = TcpListener::bind(args.bind)
         .await
         .context("bind HTTP server")?;
@@ -94,11 +110,13 @@ async fn main() -> Result<()> {
     tracing::info!(%address, protocols = ?config.protocols, "Tapestry server listening");
     axum::serve(
         listener,
-        router_with_store(
+        router_with_agent_store(
             config,
             model,
             Arc::new(ToolRegistry::new()),
             Arc::new(tapestry_core::SqliteEventStore::open(args.event_db).await?),
+            args.agent_id,
+            false,
         ),
     )
     .with_graceful_shutdown(async {

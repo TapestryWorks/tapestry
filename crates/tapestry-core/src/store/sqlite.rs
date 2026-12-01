@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use tapestry_protocol::{Event, ThreadId};
 use tokio::sync::watch;
 use tokio::task::spawn_blocking;
 
-use super::{EventStore, EventSubscription, NewEvent, SubscriptionSource};
+use super::{process_lease, EventStore, EventSubscription, NewEvent, SessionLease, SubscriptionSource};
 use crate::CoreError;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -18,6 +18,7 @@ const SUBSCRIPTION_BATCH_SIZE: i64 = 128;
 struct Database {
     connection: Mutex<Connection>,
     changed: watch::Sender<()>,
+    lock_dir: Option<PathBuf>,
 }
 
 /// A durable event log backed by a SQLite file. Clones share a connection;
@@ -63,10 +64,10 @@ impl SqliteEventStore {
         } else {
             path.to_owned()
         };
-        let connection = spawn_blocking(move || {
+        let (connection, lock_dir) = spawn_blocking(move || {
             #[cfg(unix)]
             create_private_database_file(&path)?;
-            let connection = Connection::open(path).map_err(store_error)?;
+            let connection = Connection::open(&path).map_err(store_error)?;
             connection
                 .busy_timeout(Duration::from_secs(5))
                 .map_err(store_error)?;
@@ -81,7 +82,16 @@ impl SqliteEventStore {
                      ) WITHOUT ROWID;",
                 )
                 .map_err(store_error)?;
-            Ok::<_, CoreError>(connection)
+            let lock_dir = if path.as_os_str().is_empty() || path.as_os_str() == ":memory:" {
+                None
+            } else {
+                let mut name = path.canonicalize().map_err(store_error)?.into_os_string();
+                name.push(".sessions");
+                let directory = PathBuf::from(name);
+                std::fs::create_dir_all(&directory).map_err(store_error)?;
+                Some(directory)
+            };
+            Ok::<_, CoreError>((connection, lock_dir))
         })
         .await
         .map_err(store_error)??;
@@ -89,6 +99,7 @@ impl SqliteEventStore {
             database: Arc::new(Database {
                 connection: Mutex::new(connection),
                 changed: watch::channel(()).0,
+                lock_dir,
             }),
         })
     }
@@ -151,8 +162,41 @@ fn read_events(
 
 #[async_trait]
 impl EventStore for SqliteEventStore {
+    async fn acquire_session(&self, thread: ThreadId) -> Result<SessionLease, CoreError> {
+        let Some(directory) = &self.database.lock_dir else {
+            return process_lease(thread);
+        };
+        let path = directory.join(thread.to_string());
+        spawn_blocking(move || {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)
+                .map_err(store_error)?;
+            match file.try_lock() {
+                Ok(()) => Ok(SessionLease::new(file)),
+                Err(std::fs::TryLockError::WouldBlock) => Err(CoreError::TurnInProgress),
+                Err(std::fs::TryLockError::Error(error)) => Err(store_error(error)),
+            }
+        })
+        .await
+        .map_err(store_error)?
+    }
+
     async fn append(&self, thread: ThreadId, event: NewEvent) -> Result<Event, CoreError> {
+        self.append_leased(thread, event, None).await
+    }
+
+    async fn append_leased(
+        &self,
+        thread: ThreadId,
+        event: NewEvent,
+        lease: Option<SessionLease>,
+    ) -> Result<Event, CoreError> {
         self.run(move |connection, changed| {
+            let _lease = lease;
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(store_error)?;

@@ -14,7 +14,7 @@ use axum::{
         IntoResponse, Response,
     },
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use clap::ValueEnum;
 use futures_util::{Stream, StreamExt};
@@ -45,6 +45,10 @@ pub struct ServerConfig {
 #[derive(Clone, PartialEq, Eq)]
 pub struct A2aTaskPrincipal(pub String);
 
+/// Verified identity supplied by trusted authentication middleware, never JSON.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeSessionPrincipal(pub String);
+
 #[derive(Clone)]
 struct ServerState {
     config: ServerConfig,
@@ -52,7 +56,8 @@ struct ServerState {
     tools: Arc<ToolRegistry>,
     tasks: Arc<tasks::TaskStore>,
     store: Arc<dyn EventStore>,
-    active: Arc<std::sync::Mutex<std::collections::HashSet<ThreadId>>>,
+    agent_id: String,
+    require_principal: bool,
 }
 
 /// Build an Axum router hosting the selected protocols.
@@ -70,6 +75,19 @@ pub fn router_with_store(
     tools: Arc<ToolRegistry>,
     store: Arc<dyn EventStore>,
 ) -> Router {
+    router_with_agent_store(config, model, tools, store, "native", false)
+}
+
+/// Configure a stable namespace for an agent sharing a store. Public/multi-user
+/// deployments must enable require_principal and install trusted auth middleware.
+pub fn router_with_agent_store(
+    config: ServerConfig,
+    model: Arc<dyn ModelClient>,
+    tools: Arc<ToolRegistry>,
+    store: Arc<dyn EventStore>,
+    agent_id: impl Into<String>,
+    require_principal: bool,
+) -> Router {
     let mut app = Router::new().route("/healthz", get(|| async { Json(json!({"status": "ok"})) }));
     if config.protocols.contains(&Protocol::Msg) {
         app = app.route("/msg", post(native_msg));
@@ -82,7 +100,8 @@ pub fn router_with_store(
         model,
         tools,
         store,
-        active: Default::default(),
+        agent_id: agent_id.into(),
+        require_principal,
         tasks: Arc::new(tasks::TaskStore::default()),
     })
 }
@@ -97,6 +116,7 @@ struct NativeRequest {
 
 async fn native_msg(
     State(state): State<ServerState>,
+    principal: Option<Extension<NativeSessionPrincipal>>,
     request: Result<Json<NativeRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(NativeRequest {
@@ -118,16 +138,23 @@ async fn native_msg(
             "name must be non-empty and on one line",
         ));
     }
-    if task_id.is_some() && session_id.is_none() {
-        return Err(ApiError::bad_request("task_id requires session_id"));
+    if state.require_principal && principal.is_none() {
+        return Err(ApiError {
+            status: StatusCode::UNAUTHORIZED,
+            message: "verified session principal required".into(),
+        });
     }
     if let Command::StartTurn { turn_id, .. } = &mut command {
         if task_id.is_some() && turn_id.is_some() && task_id != *turn_id {
             return Err(ApiError::bad_request("task_id and turn_id disagree"));
         }
         *turn_id = task_id.or(*turn_id);
+        if turn_id.is_some() && session_id.is_none() {
+            return Err(ApiError::bad_request("task_id requires session_id"));
+        }
     }
-    let turn = state.start_native(command, session_id).await?;
+    let principal = principal.map(|Extension(value)| value.0);
+    let turn = state.start_native(command, session_id, principal).await?;
     Ok(sse(turn.events()))
 }
 

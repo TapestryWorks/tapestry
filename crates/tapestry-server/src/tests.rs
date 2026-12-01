@@ -123,6 +123,7 @@ async fn native_stream_returns_only_events_for_the_requested_turn() {
         json!({
             "type": "start_turn",
             "content": "hello",
+            "session_id": ThreadId::new(),
             "turn_id": turn_id
         }),
     );
@@ -388,21 +389,16 @@ async fn notified(notify: &Notify) {
 }
 
 #[tokio::test]
-async fn dropping_either_sse_response_aborts_the_model_call() {
-    for request in [
-        post_msg("/msg", json!({"type":"start_turn","content":"hello"})),
-        post_a2a("/message:stream", a2a_message(), "1.0"),
-    ] {
-        let model = Arc::new(ControlledModel::default());
-        let response = with_model(vec![Protocol::Msg, Protocol::A2a], model.clone())
-            .oneshot(request)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        notified(&model.started).await;
-        drop(response);
-        notified(&model.dropped).await;
-    }
+async fn dropping_a2a_sse_response_aborts_the_model_call() {
+    let model = Arc::new(ControlledModel::default());
+    let response = with_model(vec![Protocol::Msg, Protocol::A2a], model.clone())
+        .oneshot(post_a2a("/message:stream", a2a_message(), "1.0"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    notified(&model.started).await;
+    drop(response);
+    notified(&model.dropped).await;
 }
 
 async fn submit_background(app: &Router) -> String {
@@ -716,4 +712,150 @@ async fn native_session_routes_turn_events() {
     );
     assert_eq!(calls[2].0.session_id, session);
     assert_eq!(calls[2].0.task_id, task);
+}
+
+fn native_config() -> ServerConfig {
+    ServerConfig {
+        protocols: vec![Protocol::Msg],
+        settings: ThreadSettings {
+            model: Some("mock-model".into()),
+            include_time_context: Some(false),
+            ..Default::default()
+        },
+        base_url: Url::parse("https://agent.example.test/").unwrap(),
+    }
+}
+
+fn native_request(session: ThreadId, task: TurnId) -> Request<Body> {
+    post_msg(
+        "/msg",
+        json!({
+            "type": "start_turn", "content": "hello",
+            "session_id": session, "task_id": task
+        }),
+    )
+}
+
+#[tokio::test]
+async fn native_rejects_legacy_task_without_session_and_duplicate_task() {
+    let app = app(vec![Protocol::Msg]);
+    let session = ThreadId::new();
+    let task = TurnId::new();
+    let response = app
+        .clone()
+        .oneshot(post_msg(
+            "/msg",
+            json!({"type":"start_turn", "content":"hello", "turn_id":task}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = app
+        .clone()
+        .oneshot(native_request(session, task))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    body(response).await;
+    let response = app.oneshot(native_request(session, task)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn native_disconnect_keeps_execution_and_lease_until_worker_finishes() {
+    let model = Arc::new(ControlledModel::default());
+    let app = with_model(vec![Protocol::Msg], model.clone());
+    let session = ThreadId::new();
+    let task = TurnId::new();
+    let response = app
+        .clone()
+        .oneshot(native_request(session, task))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    notified(&model.started).await;
+    drop(response);
+    let response = app
+        .clone()
+        .oneshot(native_request(session, TurnId::new()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    model.release.notify_one();
+    notified(&model.dropped).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            // Inspect the persisted terminal event through the same namespace.
+            let response = app
+                .clone()
+                .oneshot(native_request(session, task))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            // A different task eventually acquires the lease.
+            let response = app
+                .clone()
+                .oneshot(native_request(session, TurnId::new()))
+                .await
+                .unwrap();
+            if response.status() == StatusCode::OK {
+                model.release.notify_one();
+                body(response).await;
+                break;
+            }
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn native_principals_and_agent_namespaces_are_isolated_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.sqlite");
+    let model = Arc::new(RecordingModel::default());
+    let session = ThreadId::new();
+    let task = TurnId::new();
+    for (agent, owner, task) in [
+        ("parent", "alice", task),
+        ("parent", "alice", TurnId::new()),
+        ("parent", "bob", task),
+        ("child", "alice", task),
+    ] {
+        let store = Arc::new(tapestry_core::SqliteEventStore::open(&path).await.unwrap());
+        let app = router_with_agent_store(
+            native_config(),
+            model.clone(),
+            Arc::new(ToolRegistry::new()),
+            store,
+            agent,
+            true,
+        );
+        let response = app
+            .clone()
+            .oneshot(native_request(session, task))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let mut request = native_request(session, task);
+        request
+            .extensions_mut()
+            .insert(NativeSessionPrincipal(owner.into()));
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let stream = body(response).await;
+        let events: Vec<Event> = sse_data(&stream)
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect();
+        assert!(events
+            .iter()
+            .all(|event| event.thread_id == session && event.turn_id == Some(task)));
+    }
+    let calls = model.0.lock().unwrap();
+    assert_eq!(
+        calls.iter().map(|(_, users)| *users).collect::<Vec<_>>(),
+        [1, 2, 1, 1]
+    );
 }
