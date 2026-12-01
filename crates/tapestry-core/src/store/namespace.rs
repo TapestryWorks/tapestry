@@ -79,11 +79,7 @@ impl EventStore for NamespacedEventStore {
             .collect())
     }
 
-    async fn subscribe(
-        &self,
-        thread: ThreadId,
-        after: u64,
-    ) -> Result<EventSubscription, CoreError> {
+    async fn subscribe(&self, thread: ThreadId, after: u64) -> Result<EventSubscription, CoreError> {
         let inner = self.inner.subscribe(self.key(thread), after).await?;
         Ok(EventSubscription::new(NamespacedSubscription {
             inner,

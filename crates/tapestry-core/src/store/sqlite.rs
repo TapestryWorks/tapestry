@@ -9,7 +9,9 @@ use tapestry_protocol::{Event, ThreadId};
 use tokio::sync::watch;
 use tokio::task::spawn_blocking;
 
-use super::{process_lease, EventStore, EventSubscription, NewEvent, SessionLease, SubscriptionSource};
+use super::{
+    process_lease, EventStore, EventSubscription, NewEvent, SessionLease, SubscriptionSource,
+};
 use crate::CoreError;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -337,6 +339,30 @@ mod tests {
                 content: content.into(),
             }),
         }
+    }
+
+    #[tokio::test]
+    async fn independent_connections_share_execution_lease() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events.sqlite");
+        let left = SqliteEventStore::open(&path).await.unwrap();
+        let right = SqliteEventStore::open(&path).await.unwrap();
+        let thread = ThreadId::new();
+        let lease = left.acquire_session(thread).await.unwrap();
+        let pending_write = lease.clone();
+        assert!(matches!(
+            right.acquire_session(thread).await,
+            Err(CoreError::TurnInProgress)
+        ));
+        let other = right.acquire_session(ThreadId::new()).await.unwrap();
+        drop(other);
+        drop(lease);
+        assert!(matches!(
+            right.acquire_session(thread).await,
+            Err(CoreError::TurnInProgress)
+        ));
+        drop(pending_write);
+        assert!(right.acquire_session(thread).await.is_ok());
     }
 
     #[tokio::test]
