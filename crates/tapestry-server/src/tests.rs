@@ -652,9 +652,29 @@ async fn slow_a2a_stream_recovers_artifact_and_terminal_frames() {
     );
 }
 
+#[derive(Default)]
+struct RecordingModel(std::sync::Mutex<Vec<(tapestry_core::TurnIdentity, usize)>>);
+
+#[async_trait::async_trait]
+impl ModelClient for RecordingModel {
+    async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
+        let users = request
+            .events
+            .iter()
+            .filter(|event| matches!(event.msg, EventMsg::UserMessage(_)))
+            .count();
+        self.0
+            .lock()
+            .unwrap()
+            .push((tapestry_core::TurnIdentity::current().unwrap(), users));
+        MockModelClient.complete(request).await
+    }
+}
+
 #[tokio::test]
 async fn native_session_routes_turn_events() {
-    let app = app(vec![Protocol::Msg]);
+    let model = Arc::new(RecordingModel::default());
+    let app = with_model(vec![Protocol::Msg], model.clone());
     let send = |fields: Value| {
         let mut input = json!({"type":"start_turn","content":"hello"});
         input
@@ -689,4 +709,11 @@ async fn native_session_routes_turn_events() {
         send(json!({"task_id":task})).await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
+    let calls = model.0.lock().unwrap();
+    assert_eq!(
+        calls.iter().map(|(_, users)| *users).collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert_eq!(calls[2].0.session_id, session);
+    assert_eq!(calls[2].0.task_id, task);
 }

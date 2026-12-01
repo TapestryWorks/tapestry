@@ -64,7 +64,7 @@ pub use store::{
     SubscriptionSource,
 };
 pub use telemetry::{TraceDestination, TraceReporter};
-pub use thread::{TapestryThread, ThreadBuilder, ThreadHandle};
+pub use thread::{TapestryThread, ThreadBuilder, ThreadHandle, TurnIdentity};
 pub use tool::{EchoTool, Tool, ToolRegistry};
 
 #[cfg(test)]

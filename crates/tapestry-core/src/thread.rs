@@ -43,16 +43,15 @@ impl TurnIdentity {
         content: String,
         name: Option<String>,
     ) -> Result<(TapestryThread, ThreadHandle, SubmissionId), CoreError> {
-        let (thread, handle) = builder.resume(self.session_id).await?;
-        handle.submit(Command::UpdateSettings { settings }).await?;
-        let submission = handle
-            .submit(Command::StartTurn {
+        builder
+            .start_session(
+                Some(self.session_id),
+                Some(self.task_id),
+                settings,
                 content,
                 name,
-                turn_id: Some(self.task_id),
-            })
-            .await?;
-        Ok((thread, handle, submission))
+            )
+            .await
     }
 }
 
@@ -123,6 +122,35 @@ pub struct ThreadBuilder {
 }
 
 impl ThreadBuilder {
+    /// Restore a session before submitting a turn. Share the event store across calls.
+    pub async fn start_session(
+        self,
+        session_id: Option<ThreadId>,
+        task_id: Option<TurnId>,
+        settings: tapestry_protocol::ThreadSettings,
+        content: String,
+        name: Option<String>,
+    ) -> Result<(TapestryThread, ThreadHandle, SubmissionId), CoreError> {
+        let (thread, handle) = match (session_id, task_id) {
+            (Some(id), _) => self.resume(id).await?,
+            (None, None) => self.spawn(),
+            (None, Some(_)) => {
+                return Err(CoreError::InvalidInput(
+                    "task_id requires session_id".into(),
+                ))
+            }
+        };
+        handle.submit(Command::UpdateSettings { settings }).await?;
+        let submission = handle
+            .submit(Command::StartTurn {
+                content,
+                name,
+                turn_id: task_id,
+            })
+            .await?;
+        Ok((thread, handle, submission))
+    }
+
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
