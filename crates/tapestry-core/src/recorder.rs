@@ -6,8 +6,8 @@ use tapestry_protocol::{ConversationItem, Event, EventMsg, SubmissionId, ThreadI
 
 use crate::clock::Clock;
 use crate::error::CoreError;
-use crate::formatter::formatter_trait::ConversationProjection;
-use crate::store::{EventStore, NewEvent, SessionLease};
+use crate::projection::ConversationProjection;
+use crate::store::port::{EventStore, NewEvent, SessionLease};
 use crate::telemetry::TurnTrace;
 
 /// Records a thread's events and keeps its history projection current.

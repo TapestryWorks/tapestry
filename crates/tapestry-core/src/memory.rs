@@ -9,7 +9,8 @@ use tapestry_protocol::{
 
 use crate::agent::{Agent, TurnContext};
 use crate::middleware::AuxiliaryModelCall;
-use crate::{ConversationProjection, CoreError};
+use crate::projection::ConversationProjection;
+use crate::CoreError;
 
 const SUMMARY_PREFIX: &str = "Summary of earlier conversation (background only):\n";
 const SUMMARY_INSTRUCTIONS: &str = concat!(
