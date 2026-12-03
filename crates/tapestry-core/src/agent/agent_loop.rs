@@ -168,9 +168,9 @@ mod tests {
     use super::*;
     use crate::agent::{ReasoningOutput, StepOutput, TurnContext, TurnOutcome, TurnStep};
     use crate::clock::FixedClock;
-    use crate::formatter::formatter_trait::ConversationProjection;
     use crate::middleware::{HookCtx, ToolDecision};
     use crate::model::{MockModelClient, ModelStream};
+    use crate::projection::ConversationProjection;
     use crate::store::testing::FlakyStore;
     use crate::store::{EventStore, InMemoryEventStore};
     use crate::tool::{EchoTool, Tool};

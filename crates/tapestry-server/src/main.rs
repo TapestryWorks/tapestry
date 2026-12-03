@@ -66,7 +66,10 @@ async fn main() -> Result<()> {
             || args.allow_unauthenticated_remote,
         "native sessions require a trusted local bind or --allow-unauthenticated-remote"
     );
-    ensure!(!args.agent_id.trim().is_empty(), "agent ID must not be empty");
+    ensure!(
+        !args.agent_id.trim().is_empty(),
+        "agent ID must not be empty"
+    );
     let listener = TcpListener::bind(args.bind)
         .await
         .context("bind HTTP server")?;

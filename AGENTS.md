@@ -46,6 +46,8 @@ Tapestry 是一个采用 Codex SQ/EQ 设计的异步智能体内核：
 
 `docs/architecture.md` 是架构总览及 Codex 与 Tapestry 模块映射的权威文档。其中提到的 app server 和 sandbox crate 尚处于规划阶段。`tapestry-cli` 是单轮命令行客户端，通过提交接口运行 agent（`-a` 可选，省略时使用内置系统提示词 `You are a helpful assistant.`），并将订阅到的事件经 `CliEventAdapter` 渲染后输出为文本行（`tool call: name(args)`、`tool result: name: output`、助手消息原文；失败信息写到 stderr）。
 
+- 依赖向内：历史投影在 `tapestry_core::projection`，只依赖协议类型，不得引入模型供应商、异步运行时或数据库依赖；事件存储契约在 `store::port`，不得依赖 `store::backends`。格式化层和存储实现依赖内层规则与契约。保留已有的 `store`、crate 根和 formatter 公开路径。
+
 ## 协议与事件约定
 
 - `SubmissionId` 用于将每个事件与触发它的请求关联；`TurnId` 标识逻辑回合；`ToolCallId` 配对工具调用的开始和结束事件；它是模型提供方给出的不透明字符串（仅在提供方未给出时用 `ToolCallId::generate()` 兜底），任何逻辑都不得解析它；`MessageId` 由 core 为每次模型输出生成，关联同一条助手消息的 `AssistantMessageStart`、`AssistantMessageDelta` 和 `AssistantMessage`。新增操作或事件时必须保持这些 ID 的职责分离。

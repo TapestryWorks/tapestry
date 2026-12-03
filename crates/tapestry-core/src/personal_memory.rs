@@ -11,7 +11,8 @@ use tapestry_protocol::{
 
 use crate::agent::{Agent, TurnContext};
 use crate::middleware::AuxiliaryModelCall;
-use crate::{ConversationProjection, CoreError};
+use crate::projection::ConversationProjection;
+use crate::CoreError;
 
 pub const EXTRACT_PERSONAL_MEMORY_TOOL_NAME: &str = "extract_personal_memory";
 

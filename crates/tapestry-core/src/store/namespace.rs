@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use tapestry_protocol::{Event, ThreadId};
 use uuid::Uuid;
 
-use super::{EventStore, EventSubscription, NewEvent, SessionLease, SubscriptionSource};
+use super::port::{EventStore, EventSubscription, NewEvent, SessionLease, SubscriptionSource};
 use crate::CoreError;
 
 /// Isolates agent/principal histories in a shared store without changing the
@@ -79,7 +79,11 @@ impl EventStore for NamespacedEventStore {
             .collect())
     }
 
-    async fn subscribe(&self, thread: ThreadId, after: u64) -> Result<EventSubscription, CoreError> {
+    async fn subscribe(
+        &self,
+        thread: ThreadId,
+        after: u64,
+    ) -> Result<EventSubscription, CoreError> {
         let inner = self.inner.subscribe(self.key(thread), after).await?;
         Ok(EventSubscription::new(NamespacedSubscription {
             inner,

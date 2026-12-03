@@ -13,12 +13,12 @@ use crate::agent::AgentLoop;
 use crate::clock::{Clock, SystemClock};
 use crate::config::ThreadConfig;
 use crate::error::CoreError;
-use crate::formatter::formatter_trait::ConversationProjection;
 use crate::model::ModelClient;
+use crate::projection::ConversationProjection;
 use crate::recorder::Recorder;
-use crate::store::{
-    EventStore, EventSubscription, InMemoryEventStore, NamespacedEventStore, SessionLease,
-};
+use crate::session;
+use crate::store::port::{EventStore, EventSubscription, SessionLease};
+use crate::store::{InMemoryEventStore, NamespacedEventStore};
 use crate::telemetry::TraceReporter;
 use crate::tool::ToolRegistry;
 
@@ -163,23 +163,14 @@ impl ThreadBuilder {
         session_id: Option<ThreadId>,
         task_id: Option<TurnId>,
     ) -> Result<(TapestryThread, ThreadHandle, u64), CoreError> {
-        if session_id.is_none() && task_id.is_some() {
-            return Err(CoreError::InvalidInput("task_id requires session_id".into()));
-        }
         self.apply_namespace();
-        let id = session_id.unwrap_or_else(ThreadId::new);
-        let lease = self.store.acquire_session(id).await?;
-        let events = if session_id.is_some() {
-            self.store.read_after(id, 0).await?
-        } else {
-            Vec::new()
-        };
-        if task_id.is_some_and(|id| events.iter().any(|event| event.turn_id == Some(id))) {
-            return Err(CoreError::DuplicateTask);
-        }
-        let cursor = events.last().map_or(0, |event| event.log_position);
-        let projection = ConversationProjection::fold(&events);
-        let (thread, handle) = self.start(id, projection, Some(lease));
+        let prepared = session::prepare(self.store.as_ref(), session_id, task_id).await?;
+        let cursor = prepared.history.cursor;
+        let (thread, handle) = self.start(
+            prepared.id,
+            prepared.history.projection,
+            Some(prepared.lease),
+        );
         Ok((thread, handle, cursor))
     }
 
@@ -240,9 +231,8 @@ impl ThreadBuilder {
         thread_id: ThreadId,
     ) -> Result<(TapestryThread, ThreadHandle), CoreError> {
         self.apply_namespace();
-        let events = self.store.read_after(thread_id, 0).await?;
-        let projection = ConversationProjection::fold(&events);
-        Ok(self.start(thread_id, projection, None))
+        let history = session::replay(self.store.as_ref(), thread_id).await?;
+        Ok(self.start(thread_id, history.projection, None))
     }
 
     fn start(
@@ -426,14 +416,7 @@ async fn process_submission(
             }
 
             if let Some(id) = turn_id.filter(|_| recorder.managed()) {
-                if recorder
-                    .events()
-                    .await?
-                    .iter()
-                    .any(|event| event.turn_id == Some(id))
-                {
-                    return Err(CoreError::DuplicateTask);
-                }
+                session::ensure_task_is_new(&recorder.events().await?, id)?;
             }
             let turn_id = turn_id.unwrap_or_else(TurnId::new);
             session.active_turn = Some(turn_id);

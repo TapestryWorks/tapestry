@@ -18,6 +18,7 @@ pub mod projection;
 mod recall;
 pub mod recorder;
 mod reminder;
+mod session;
 pub mod skills;
 pub mod store;
 pub mod telemetry;

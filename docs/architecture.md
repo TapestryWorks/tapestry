@@ -23,6 +23,35 @@ Future crates (not in scope for ALGO-14):
 | `tapestry-app-server` | `codex-app-server` | JSON-RPC long process for IDE/SDK integration |
 | `tapestry-sandbox-*` | sandbox crates | Platform sandboxing and process hardening |
 
+## Core dependency direction
+
+Apply the onion rule to behavior, not just directories: provider, database and
+delivery code may depend on core rules and ports; core rules must not import
+those implementations. Keep boundaries at module level until a separate crate
+has a concrete benefit, such as optional dependencies or independent reuse.
+
+| Boundary | Current example | Rule |
+|----------|-----------------|------|
+| Contracts and rules | `tapestry-protocol`, `core::projection` | Projection is a pure event fold over protocol types, with no genai, Tokio or database imports. |
+| Application and ports | `core::recorder`, `core::session`, `core::store::port` | Recording and managed-session preparation only use `EventStore`; the port does not import any backend. |
+| Adapters | `core::formatter`, `core::store::backends` | The formatter applies application history rules before mapping to provider types; stores implement the application port. |
+| Composition | `ThreadBuilder`, CLI and server | Choose concrete implementations here, not inside projection or recording policy. |
+
+`core::store` and the crate-root exports remain public facades, not dependency
+targets for persistence policy. The older formatter paths for
+`ConversationProjection` and `event_to_item` remain compatibility re-exports.
+The projection, event schema, SQLite format and runtime defaults are unchanged.
+
+Managed-session preparation owns ID validation, acquiring the lease before
+replay and checking for duplicate tasks. It returns the history, replay cursor
+and lease; the builder handles adapter composition and worker startup. The
+low-level resume path does not acquire a lease, as before.
+
+Next: move provider and telemetry implementation details behind
+application-owned ports while retaining the existing CLI, HTTP and Rust entry
+points. Keep event order and session/lease semantics covered by the mock-turn,
+resume and cross-connection tests before moving each boundary.
+
 ## Communication model
 
 Clients send commands through a bounded submission channel and read results from the thread's append-only **event log**:
@@ -54,7 +83,7 @@ The event log is the single source of truth for a thread. Conversation history i
         |                     |
         | apply (on success)  +--subscribe(after_log_position)--> EventSubscription (any number)
         v
- formatter::formatter_trait::ConversationProjection --messages()--> model-facing formatter view
+ projection::ConversationProjection --messages()--> model-facing formatter view
  EventStore --read_after(thread, 0)--> ModelRequest.events (ordered immutable snapshot)
 ```
 
@@ -69,7 +98,7 @@ The event log is the single source of truth for a thread. Conversation history i
 
 ### Recorder
 
-`tapestry-core::recorder::Recorder` is the only writer. `record(msg)` appends a `NewEvent` (stamped with the current submission, turn and time) and, only after the append succeeds, applies the stored event to its live `formatter::formatter_trait::ConversationProjection`. The thread worker calls `begin_submission` for each submission (clearing the turn), and `run_turn` calls `set_turn` before `TurnStarted`.
+`tapestry-core::recorder::Recorder` is the only writer. `record(msg)` appends a `NewEvent` (stamped with the current submission, turn and time) and, only after the append succeeds, applies the stored event to its live `projection::ConversationProjection`. The thread worker calls `begin_submission` for each submission (clearing the turn), and `run_turn` calls `set_turn` before `TurnStarted`.
 
 ### EventStore and subscriptions
 
