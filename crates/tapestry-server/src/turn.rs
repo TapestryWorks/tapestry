@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use futures_util::{stream, Stream};
 use tapestry_core::{CoreError, EventStore, EventSubscription, InMemoryEventStore, TapestryThread};
-use tapestry_protocol::{Command, Event, EventMsg, SubmissionId, ThreadId};
+use tapestry_protocol::{Command, Event, EventMsg, SubmissionId, ThreadId, ThreadSettings};
 use tokio::task::{AbortHandle, JoinError, JoinHandle};
 
 use crate::{ApiError, ServerState};
@@ -34,9 +34,8 @@ impl Drop for AbortOnDrop {
 impl ServerState {
     pub(crate) async fn start(&self, command: Command) -> Result<Turn, ApiError> {
         let store = Arc::new(InMemoryEventStore::new());
-        let (thread, handle) = TapestryThread::builder(self.model.clone(), self.tools.clone())
-            .event_store(store.clone())
-            .spawn();
+        let builder = self.engine.thread_builder(None).map_err(core_failure)?;
+        let (thread, handle) = builder.event_store(store.clone()).spawn();
         self.submit_turn(thread, handle, command, 0, store, false)
             .await
     }
@@ -57,12 +56,12 @@ impl ServerState {
             self.store.clone(),
             &namespace,
         ));
-        let (thread, handle, cursor) =
-            TapestryThread::builder(self.model.clone(), self.tools.clone())
-                .event_store(store.clone())
-                .prepare_session(session, *turn_id)
-                .await
-                .map_err(core_failure)?;
+        let builder = self.engine.thread_builder(None).map_err(core_failure)?;
+        let (thread, handle, cursor) = builder
+            .event_store(store.clone())
+            .prepare_session(session, *turn_id)
+            .await
+            .map_err(core_failure)?;
         self.submit_turn(thread, handle, command, cursor, store, true)
             .await
     }
@@ -81,9 +80,12 @@ impl ServerState {
         let abort = AbortOnDrop((!native).then(|| thread.abort_handle()));
         let thread_id = thread.thread_id();
         let events = handle.subscribe(cursor).await.map_err(core_failure)?;
+        // Deployment configuration (model, system prompt, ...) now lives in
+        // the engine's `EngineConfig.defaults`; an empty settings update only
+        // completes the thread's configuration gate.
         handle
             .submit(Command::UpdateSettings {
-                settings: self.config.settings.clone(),
+                settings: ThreadSettings::default(),
             })
             .await
             .map_err(core_failure)?;

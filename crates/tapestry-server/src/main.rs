@@ -2,7 +2,9 @@ use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{ensure, Context, Result};
 use clap::Parser;
-use tapestry_core::{GenaiProviderConfig, Llm, MockLlm, OpenAiChatModel, ToolRegistry};
+use tapestry_core::{
+    AgentEngine, EngineConfig, GenaiProviderConfig, Llm, MockLlm, OpenAiChatModel,
+};
 use tapestry_protocol::ThreadSettings;
 use tapestry_server::{router_with_agent_store, Protocol, ServerConfig};
 use tokio::net::TcpListener;
@@ -95,17 +97,25 @@ async fn main() -> Result<()> {
         }
         Arc::new(OpenAiChatModel::from_config(&provider).context("initialize chat model")?)
     };
+    let engine = AgentEngine::builder(model)
+        .config(EngineConfig {
+            defaults: ThreadSettings {
+                model: Some(if args.mock {
+                    "mock-model".into()
+                } else {
+                    args.model
+                }),
+                system_prompt: Some(args.system_prompt),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .build()
+        .await
+        .context("build agent engine")?;
     let config = ServerConfig {
         protocols: args.protocol,
-        settings: ThreadSettings {
-            model: Some(if args.mock {
-                "mock-model".into()
-            } else {
-                args.model
-            }),
-            system_prompt: Some(args.system_prompt),
-            ..Default::default()
-        },
+        settings: ThreadSettings::default(),
         base_url,
     };
     tracing::info!(%address, protocols = ?config.protocols, "Tapestry server listening");
@@ -113,8 +123,7 @@ async fn main() -> Result<()> {
         listener,
         router_with_agent_store(
             config,
-            model,
-            Arc::new(ToolRegistry::new()),
+            engine,
             Arc::new(tapestry_core::SqliteEventStore::open(args.event_db).await?),
             args.agent_id,
             false,

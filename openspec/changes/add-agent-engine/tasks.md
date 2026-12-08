@@ -22,7 +22,7 @@
 ## 4. 应用迁移
 
 - [x] 4.1 tapestry-cli：config.yaml 和 agents/*.yaml 映射为 `EngineConfig` 及资源池，`-a` 选择 profile，`load_skill` 不再受 `allow_tools` 控制；更新 CLI 测试和 CLI 使用说明，`cargo test -p tapestry-cli` 通过
-- [ ] 4.2 tapestry-server：`ServerState` 改为持有 `Arc<AgentEngine>`，部署配置写入 `EngineConfig.defaults`，回合前只发送空 `UpdateSettings`；`cargo test -p tapestry-server` 通过
+- [x] 4.2 tapestry-server：`ServerState` 改为持有 `Arc<AgentEngine>`，部署配置写入 `EngineConfig.defaults`，回合前只发送空 `UpdateSettings`；`cargo test -p tapestry-server` 通过
 
 ## 5. 文档与整体检查
 

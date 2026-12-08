@@ -20,7 +20,7 @@ use clap::ValueEnum;
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tapestry_core::{EventStore, InMemoryEventStore, Llm, ToolRegistry};
+use tapestry_core::{AgentEngine, EventStore, InMemoryEventStore};
 use tapestry_protocol::{Command, ThreadId, ThreadSettings, TurnId};
 use url::Url;
 
@@ -52,34 +52,32 @@ pub struct NativeSessionPrincipal(pub String);
 #[derive(Clone)]
 struct ServerState {
     config: ServerConfig,
-    model: Arc<dyn Llm>,
-    tools: Arc<ToolRegistry>,
+    engine: Arc<AgentEngine>,
     tasks: Arc<tasks::TaskStore>,
     store: Arc<dyn EventStore>,
     agent_id: String,
     require_principal: bool,
 }
 
-/// Build an Axum router hosting the selected protocols.
-pub fn router(config: ServerConfig, model: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> Router {
-    router_with_store(config, model, tools, Arc::new(InMemoryEventStore::new()))
+/// Build an Axum router hosting the selected protocols, driving every thread
+/// through `engine`'s shared resource pool (no per-thread profile).
+pub fn router(config: ServerConfig, engine: Arc<AgentEngine>) -> Router {
+    router_with_store(config, engine, Arc::new(InMemoryEventStore::new()))
 }
 
 pub fn router_with_store(
     config: ServerConfig,
-    model: Arc<dyn Llm>,
-    tools: Arc<ToolRegistry>,
+    engine: Arc<AgentEngine>,
     store: Arc<dyn EventStore>,
 ) -> Router {
-    router_with_agent_store(config, model, tools, store, "native", false)
+    router_with_agent_store(config, engine, store, "native", false)
 }
 
 /// Configure a stable namespace for an agent sharing a store. Public/multi-user
 /// deployments must enable require_principal and install trusted auth middleware.
 pub fn router_with_agent_store(
     config: ServerConfig,
-    model: Arc<dyn Llm>,
-    tools: Arc<ToolRegistry>,
+    engine: Arc<AgentEngine>,
     store: Arc<dyn EventStore>,
     agent_id: impl Into<String>,
     require_principal: bool,
@@ -93,8 +91,7 @@ pub fn router_with_agent_store(
     }
     app.with_state(ServerState {
         config,
-        model,
-        tools,
+        engine,
         store,
         agent_id: agent_id.into(),
         require_principal,

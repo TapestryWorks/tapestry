@@ -6,18 +6,19 @@ use axum::{
 };
 use futures_util::StreamExt;
 use serde_json::Value;
-use tapestry_core::{CoreError, MockLlm, ModelStream};
+use tapestry_core::{AgentEngine, CoreError, Llm, MockLlm, ModelStream};
 use tapestry_protocol::{Event, EventMsg, ModelRequest, ModelResponse, ModelStreamItem, TurnId};
 use tokio::sync::Notify;
 use tower::ServiceExt;
 
 use super::*;
 
-fn app(protocols: Vec<Protocol>) -> Router {
-    with_model(protocols, Arc::new(MockLlm))
+async fn app(protocols: Vec<Protocol>) -> Router {
+    with_model(protocols, Arc::new(MockLlm)).await
 }
 
-fn with_model(protocols: Vec<Protocol>, model: Arc<dyn Llm>) -> Router {
+async fn with_model(protocols: Vec<Protocol>, model: Arc<dyn Llm>) -> Router {
+    let engine = AgentEngine::builder(model).build().await.unwrap();
     router(
         ServerConfig {
             protocols,
@@ -28,8 +29,7 @@ fn with_model(protocols: Vec<Protocol>, model: Arc<dyn Llm>) -> Router {
             },
             base_url: Url::parse("https://agent.example.test/").unwrap(),
         },
-        model,
-        Arc::new(ToolRegistry::new()),
+        engine,
     )
 }
 
@@ -79,7 +79,7 @@ async fn protocol_selection_controls_routes() {
         (Protocol::Msg, "/msg", "/message:stream"),
         (Protocol::A2a, "/message:stream", "/msg"),
     ] {
-        let app = app(vec![protocol]);
+        let app = app(vec![protocol]).await;
         // GET on a registered POST route yields 405.
         for (uri, expected) in [
             (active, StatusCode::METHOD_NOT_ALLOWED),
@@ -128,6 +128,7 @@ async fn native_stream_returns_only_events_for_the_requested_turn() {
         }),
     );
     let response = app(vec![Protocol::Msg, Protocol::A2a])
+        .await
         .oneshot(request)
         .await
         .unwrap();
@@ -161,7 +162,7 @@ async fn native_stream_returns_only_events_for_the_requested_turn() {
 
 #[tokio::test]
 async fn a2a_supports_streaming_and_blocking_responses_on_the_same_server() {
-    let app = app(vec![Protocol::Msg, Protocol::A2a]);
+    let app = app(vec![Protocol::Msg, Protocol::A2a]).await;
     let streaming = app
         .clone()
         .oneshot(post_a2a("/message:stream", a2a_message(), "1.0"));
@@ -207,7 +208,7 @@ async fn a2a_supports_streaming_and_blocking_responses_on_the_same_server() {
 
 #[tokio::test]
 async fn invalid_requests_fail_before_opening_a_stream() {
-    let app = app(vec![Protocol::Msg, Protocol::A2a]);
+    let app = app(vec![Protocol::Msg, Protocol::A2a]).await;
     let mut followup = a2a_message();
     followup["message"]["taskId"] = json!("unavailable");
     let mut binary_part = a2a_message();
@@ -277,7 +278,7 @@ impl Llm for FailingModel {
 
 #[tokio::test]
 async fn failed_turns_close_the_stream_with_a_terminal_event() {
-    let app = with_model(vec![Protocol::Msg, Protocol::A2a], Arc::new(FailingModel));
+    let app = with_model(vec![Protocol::Msg, Protocol::A2a], Arc::new(FailingModel)).await;
     let native = app
         .clone()
         .oneshot(post_msg(
@@ -327,6 +328,7 @@ async fn accepts_a2a_text_media_type_and_query_version() {
     request["message"]["parts"] =
         json!([{"text": "hello", "mediaType": "text/plain; charset=utf-8"}]);
     let response = app(vec![Protocol::A2a])
+        .await
         .oneshot(post_msg("/message:send?A2A-Version=1.0", request))
         .await
         .unwrap();
@@ -339,7 +341,7 @@ async fn accepts_a2a_text_media_type_and_query_version() {
 
 #[tokio::test]
 async fn blocking_a2a_returns_and_retains_sanitized_failure() {
-    let app = with_model(vec![Protocol::A2a], Arc::new(FailingModel));
+    let app = with_model(vec![Protocol::A2a], Arc::new(FailingModel)).await;
     let response = app
         .clone()
         .oneshot(post_a2a("/message:send", a2a_message(), "1.0"))
@@ -392,6 +394,7 @@ async fn notified(notify: &Notify) {
 async fn dropping_a2a_sse_response_aborts_the_model_call() {
     let model = Arc::new(ControlledModel::default());
     let response = with_model(vec![Protocol::Msg, Protocol::A2a], model.clone())
+        .await
         .oneshot(post_a2a("/message:stream", a2a_message(), "1.0"))
         .await
         .unwrap();
@@ -421,7 +424,7 @@ async fn submit_background(app: &Router) -> String {
 #[tokio::test]
 async fn background_a2a_task_can_be_polled_and_subscribed() {
     let model = Arc::new(ControlledModel::default());
-    let app = with_model(vec![Protocol::A2a], model.clone());
+    let app = with_model(vec![Protocol::A2a], model.clone()).await;
     let id = submit_background(&app).await;
     let path = format!("/tasks/{id}");
     let subscription = format!("{path}:subscribe");
@@ -478,7 +481,7 @@ async fn background_a2a_task_can_be_polled_and_subscribed() {
 #[tokio::test]
 async fn canceling_a_background_task_stops_worker_and_retains_terminal_state() {
     let model = Arc::new(ControlledModel::default());
-    let app = with_model(vec![Protocol::A2a], model.clone());
+    let app = with_model(vec![Protocol::A2a], model.clone()).await;
     let id = submit_background(&app).await;
     notified(&model.started).await;
     let path = format!("/tasks/{id}");
@@ -517,7 +520,7 @@ async fn canceling_a_background_task_stops_worker_and_retains_terminal_state() {
 
 #[tokio::test]
 async fn task_listing_is_scoped_paginated_and_respects_artifact_filter() {
-    let app = app(vec![Protocol::A2a]);
+    let app = app(vec![Protocol::A2a]).await;
     let mut ids = Vec::new();
     for owner in ["alice", "alice", "bob"] {
         let response = app
@@ -598,7 +601,7 @@ impl Llm for BurstModel {
 
 #[tokio::test]
 async fn slow_a2a_stream_recovers_artifact_and_terminal_frames() {
-    let app = with_model(vec![Protocol::A2a], Arc::new(BurstModel));
+    let app = with_model(vec![Protocol::A2a], Arc::new(BurstModel)).await;
     let response = app
         .clone()
         .oneshot(post_a2a("/message:stream", a2a_message(), "1.0"))
@@ -670,7 +673,7 @@ impl Llm for RecordingModel {
 #[tokio::test]
 async fn native_session_routes_turn_events() {
     let model = Arc::new(RecordingModel::default());
-    let app = with_model(vec![Protocol::Msg], model.clone());
+    let app = with_model(vec![Protocol::Msg], model.clone()).await;
     let send = |fields: Value| {
         let mut input = json!({"type":"start_turn","content":"hello"});
         input
@@ -738,7 +741,7 @@ fn native_request(session: ThreadId, task: TurnId) -> Request<Body> {
 
 #[tokio::test]
 async fn native_rejects_legacy_task_without_session_and_duplicate_task() {
-    let app = app(vec![Protocol::Msg]);
+    let app = app(vec![Protocol::Msg]).await;
     let session = ThreadId::new();
     let task = TurnId::new();
     let response = app
@@ -764,7 +767,7 @@ async fn native_rejects_legacy_task_without_session_and_duplicate_task() {
 #[tokio::test]
 async fn native_disconnect_keeps_execution_and_lease_until_worker_finishes() {
     let model = Arc::new(ControlledModel::default());
-    let app = with_model(vec![Protocol::Msg], model.clone());
+    let app = with_model(vec![Protocol::Msg], model.clone()).await;
     let session = ThreadId::new();
     let task = TurnId::new();
     let response = app
@@ -816,6 +819,7 @@ async fn native_principals_and_agent_namespaces_are_isolated_across_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.sqlite");
     let model = Arc::new(RecordingModel::default());
+    let engine = AgentEngine::builder(model.clone()).build().await.unwrap();
     let session = ThreadId::new();
     let task = TurnId::new();
     for (agent, owner, task) in [
@@ -825,14 +829,7 @@ async fn native_principals_and_agent_namespaces_are_isolated_across_reopen() {
         ("child", "alice", task),
     ] {
         let store = Arc::new(tapestry_core::SqliteEventStore::open(&path).await.unwrap());
-        let app = router_with_agent_store(
-            native_config(),
-            model.clone(),
-            Arc::new(ToolRegistry::new()),
-            store,
-            agent,
-            true,
-        );
+        let app = router_with_agent_store(native_config(), engine.clone(), store, agent, true);
         let response = app
             .clone()
             .oneshot(native_request(session, task))
