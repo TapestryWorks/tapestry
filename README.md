@@ -127,12 +127,19 @@ allow_tools: [read_file]
 ```
 
 `allow_tools` is an optional list of tool names in the selected agent template.
-Omitting it enables the three built-in tools (`read_file`, `write_file`, `shell`)
-and `load_skill` when skills are configured. An explicit empty list (`allow_tools: []`)
-disables all tools. A nonempty list enables only those tools; duplicates are
-ignored. Unknown names, null, and non-list values fail configuration loading.
-Excluded tools are not advertised to the model or registered for execution,
-even if the model requests them.
+Omitting it enables the three built-in tools (`read_file`, `write_file`, `shell`);
+`load_skill` is a framework tool and is always reachable when the agent has
+configured skills, regardless of `allow_tools`. An explicit empty list
+(`allow_tools: []`) disables all non-framework tools. A nonempty list enables
+only those tools; duplicates are ignored. Unknown names, null, and non-list
+values fail configuration loading. Excluded tools are not advertised to the
+model or registered for execution, even if the model requests them.
+
+Internally the CLI maps each agent template to an `AgentProfile` (`allow_tools`
+becomes the profile's `tools` subset) and runs it through an `AgentEngine`; see
+[Build an agent with `AgentEngine`](#build-an-agent-with-agentengine) and
+[`docs/architecture.md`](docs/architecture.md#agent-engine) for the full
+resource-pool, priority, and tool-filtering model this builds on.
 
 The CLI checks configuration files in this order: working-directory
 `.tapestry`, working-directory `.agents`, home-directory `.tapestry`, then
@@ -238,40 +245,126 @@ files are read at registration, and changes take effect on the next run.
 Each `SKILL.md` may be up to 1 MiB.
 Any further file reads or script execution use the tools enabled for the agent.
 
-Library consumers can call
-`tools.register_skills([".agents/skills/code-review"])?` on their
-`ToolRegistry` before passing it to `TapestryThread::spawn` or `AgentLoop`.
-See the [Agent Skills specification](https://agentskills.io/specification)
-for the `SKILL.md` format.
-
-### Register MCP tools in Core
-
-Register each MCP server on a `ToolRegistry` before sharing the registry with
-`TapestryThread::spawn` or `AgentLoop`. Use a distinct name for each server.
+Library consumers register skills through `Skills`, the single validation
+point for both file-backed and in-memory skills, then share it either with an
+`AgentEngineBuilder` (recommended; see below) or directly with a
+`ThreadBuilder`/`AgentLoop`:
 
 ```rust
-use tapestry_core::{CoreError, McpServerConfig, McpTransport, ToolRegistry};
+use std::sync::Arc;
+use tapestry_core::{CoreError, FileSkill, Skill, Skills};
+
+fn load_skills() -> Result<Skills, CoreError> {
+    let review = FileSkill::read(".agents/skills/code-review")?;
+    Skills::new(vec![Arc::new(review) as Arc<dyn Skill>])
+}
+```
+
+Pass the `Skills` to `AgentEngineBuilder::skill`/`skills` (built from raw
+`Skill` instances; the engine owns validation) to make it part of an engine's
+shared pool, or to `ThreadBuilder::with_skills` to wire a single thread's
+`AgentLoop` directly. See the [Agent Skills specification](https://agentskills.io/specification)
+for the `SKILL.md` format.
+
+### Build an agent with `AgentEngine`
+
+`AgentEngine` is the recommended way to assemble an agent from Rust: a
+process-level resource pool holding one LLM, a tool registry (including
+connected MCP servers), a skill collection, named agent implementations
+(`"react"` by default) and a hot-reloadable `EngineConfig` (global defaults,
+a tool allow/deny list, and named `AgentProfile`s). Threads created from the
+same engine share its resources; `EngineConfig` can be swapped at runtime with
+`AgentEngine::update_config`, taking effect from each thread's next turn. See
+[`docs/architecture.md`](docs/architecture.md#agent-engine) for the full
+config-priority, tool-filtering and profile model.
+
+```rust
+use std::sync::Arc;
+use tapestry_core::{AgentEngine, EchoTool, EngineConfig, MockLlm};
+use tapestry_protocol::ThreadSettings;
+
+async fn build_engine() -> Arc<AgentEngine> {
+    AgentEngine::builder(Arc::new(MockLlm))
+        .tool(Arc::new(EchoTool))
+        .config(EngineConfig {
+            defaults: ThreadSettings {
+                model: Some("mock-model".into()),
+                system_prompt: Some("You are Tapestry.".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .build()
+        .await
+        .expect("build agent engine")
+}
+
+async fn spawn_default_thread(engine: &Arc<AgentEngine>) {
+    // `None` uses the engine's whole tool/skill pool and global defaults.
+    let (_thread, _handle) = engine
+        .thread_builder(None)
+        .expect("thread builder")
+        .spawn();
+}
+```
+
+Named profiles (`EngineConfig.agents`) narrow the shared pool and override
+settings per agent; select one with `engine.thread_builder(Some("name"))`,
+which fails immediately if that profile doesn't exist. Run
+`cargo run -p tapestry-core --example minimal_turn` for a complete,
+runnable version of this example, including configuring the thread and
+reading its event log.
+
+`TapestryThread::spawn(model, tools)`/`TapestryThread::builder` and `AgentLoop`
+remain fully supported as a lower-level, fixed-configuration path — they are
+not deprecated — but don't get engine-level tool filtering, profiles, or
+config hot reload; `with_skills`, `with_history_recall` and `trace_reporter`
+on `ThreadBuilder` only apply to that legacy path, not to a thread created
+from `AgentEngine::thread_builder` (set the equivalent methods on
+`AgentEngineBuilder` instead).
+
+### Register MCP tools
+
+Register each MCP server either with an `AgentEngineBuilder` (recommended,
+connected during `AgentEngineBuilder::build`) or directly on a `ToolRegistry`
+with `connect_mcp` for the lower-level `ThreadBuilder`/`AgentLoop` path. Use a
+distinct name for each server.
+
+```rust
+use std::sync::Arc;
+use tapestry_core::{connect_mcp, CoreError, McpServer, RmcpServer, McpTransport, ToolRegistry};
 use tokio::process::Command;
 
 async fn setup_tools() -> Result<ToolRegistry, CoreError> {
     let mut tools = ToolRegistry::new();
 
-    tools.register_mcp_server(McpServerConfig::new(
-        "local",
-        McpTransport::Stdio(Command::new("my-mcp-server")),
-    )).await?;
+    let local = RmcpServer::new("local", McpTransport::Stdio(Command::new("my-mcp-server")));
+    connect_mcp(&local, &mut tools).await?;
 
-    tools.register_mcp_server(McpServerConfig::new(
+    let remote = RmcpServer::new(
         "remote",
         McpTransport::StreamableHttp {
             url: "https://example.com/mcp".into(),
             bearer_token: std::env::var("MCP_BEARER_TOKEN").ok(),
         },
-    )).await?;
+    );
+    connect_mcp(&remote, &mut tools).await?;
 
     Ok(tools)
 }
+
+// Or, for an `AgentEngine`'s shared pool:
+fn engine_servers() -> Vec<Arc<dyn McpServer>> {
+    vec![Arc::new(RmcpServer::new(
+        "local",
+        McpTransport::Stdio(Command::new("my-mcp-server")),
+    ))]
+}
 ```
+
+Pass each of `engine_servers()`'s entries to `AgentEngineBuilder::mcp_server`
+instead of calling `connect_mcp` yourself; the builder connects them during
+`build()` and fails the whole engine if any connection fails.
 
 Discovery follows pagination and returns the sorted registry names. For example,
 a tool named `math.echo` on server `remote` appears as
@@ -280,6 +373,7 @@ are limited to 64 characters, and are checked for collisions before registration
 Core preserves each server's input schema and sends the original tool name to
 the server. Plain-text results use the existing tool output string. Structured
 or non-text results are serialized as JSON in that same field.
+
 
 Core probes with `server/discover` and falls back to `initialize` for older
 servers. Set `McpServerConfig::lifecycle` to select either handshake explicitly.
@@ -370,11 +464,14 @@ Run the multi-provider example (skips providers whose env vars are missing):
 cargo run -p tapestry-core --example genai_multi_provider
 ```
 
-Minimal programmatic usage:
+Minimal programmatic usage with the lower-level, fixed-configuration
+`TapestryThread::spawn` path (see
+[Build an agent with `AgentEngine`](#build-an-agent-with-agentengine) above
+for the recommended, resource-pool path):
 
 ```rust
 use std::sync::Arc;
-use tapestry_core::{EchoTool, MockModelClient, TapestryThread, ToolRegistry};
+use tapestry_core::{EchoTool, MockLlm, TapestryThread, ToolRegistry};
 use tapestry_protocol::{Command, EventMsg, ThreadSettings};
 
 #[tokio::main]
@@ -383,7 +480,7 @@ async fn main() {
     tools.register(Arc::new(EchoTool));
 
     let (_thread, handle) = TapestryThread::spawn(
-        Arc::new(MockModelClient),
+        Arc::new(MockLlm),
         Arc::new(tools),
     );
 
@@ -538,8 +635,10 @@ for loopback endpoints and unauthenticated MLflow.
 
 Library users can build destinations with `TraceDestination::langfuse` and
 `TraceDestination::mlflow`, create a `TraceReporter`, and install it with
-`ThreadBuilder::trace_reporter`. Exports run in the background with an independent
-concurrency limit per destination. Request failures and capacity drops emit
-`tracing` warnings while the agent continues. The CLI waits for pending exports on exit.
-Library users can call `TraceReporter::flush().await` after their producers
-have finished to drain pending exports before stopping the runtime.
+`ThreadBuilder::trace_reporter` (legacy path) or `AgentEngineBuilder::trace_reporter`
+(recommended, for threads created through an `AgentEngine`). Exports run in the
+background with an independent concurrency limit per destination. Request
+failures and capacity drops emit `tracing` warnings while the agent continues.
+The CLI waits for pending exports on exit. Library users can call
+`TraceReporter::flush().await` after their producers have finished to drain
+pending exports before stopping the runtime.

@@ -9,7 +9,7 @@ Tapestry is a composable Rust framework for building cross-platform AI agents. T
 | Crate | Codex analogue | Responsibility |
 |-------|----------------|----------------|
 | `tapestry-protocol` | `codex-protocol` | Submission Queue / Event Queue types (`Submission`, `Command`, `Event`, `EventMsg`), IDs, thread settings |
-| `tapestry-core` | `codex-core` | Thread lifecycle, agent loop, model client trait, tool dispatch |
+| `tapestry-core` | `codex-core` | Thread lifecycle, agent loop, model client trait, tool dispatch, process-level `AgentEngine` resource pool |
 | `tapestry-adapter-agui` | — | Maps Tapestry events to the AG-UI 1.0 event schema |
 | `tapestry-adapter-a2a` | — | Maps Tapestry events to the A2A 1.0 streaming response schema |
 | `tapestry-adapter-cli` | — | Filters and renders Tapestry events as human-readable command-line text (tool calls, tool results and assistant messages only) |
@@ -154,6 +154,7 @@ On restart, reopen the same file and call `resume(thread_id).await?` in place of
 | tool execution | `tapestry-core::tool`, `tapestry-core::builtin_tools`, `tapestry-protocol::tool` | `Tool` trait, `ToolRegistry`; `ToolSpec`, `ToolCall`, `ToolResult` (protocol) |
 | agent skills | `tapestry-core::skills` | `Skill` trait, `FileSkill`, `Skills` collection, `load_skill` tool |
 | MCP tool servers | `tapestry-core::mcp` | `McpServer` trait, `RmcpServer`, `connect_mcp` |
+| (new in Tapestry) | `tapestry-core::engine` | `AgentEngine`, `AgentEngineBuilder`, `EngineConfig`, `AgentProfile`, `ToolFilter` — process-level resource pool, additive to `AgentLoop`/`ThreadBuilder` |
 
 `formatter::Formatter` provides default event-stream folding (`events_to_items`) into `ConversationItem`s via `ConversationProjection`, then default conversion into `genai::chat::ChatMessage`s; `format` invokes the two stages in order. Implementors can override either stage. The default message view maps every projected item in order, with no position-based reminder filtering. Unfinished tool calls are repaired when a turn ends; the synthetic results are appended to the items, ahead of the pending reminders. `OpenAiFormatter` uses these defaults. Shared text rendering helpers live in `formatter::utils`; `formatter::prompt` remains a compatibility re-export. `ModelRequest.events` is an ordered snapshot of the model window read from the event store after `ModelRequestStarted` and every reminder queued for this request have been appended. `GenaiModelClient` owns an `Arc<dyn Formatter>` and uses it for both streaming and non-streaming requests; OpenAI Chat and Responses models expose `with_formatter` and default to `OpenAiFormatter`. The public `model_request_to_chat_request` helper uses that default strategy. `model::chat_model` and `model::response_model` each group a concrete OpenAI client that implements `Llm`; `model::chat_model` also holds `MockLlm`. `OpenAiChatModel` pins Chat Completions; `OpenAiResponseModel` pins the Responses API and sends the local event snapshot on each request. Both share the normalized protocol types and `ModelStream`. `AgentLoop` uses `Llm`.
 
@@ -365,6 +366,158 @@ sequenceDiagram
 - Turns are serial: `Interrupt` is queued and only handled after the running turn ends; in-turn cancellation is a later phase.
 - Only an in-memory event store ships; history is unbounded (no compaction).
 - Not yet: tool-argument and reasoning deltas, parallel tools, approvals, multi-agent messaging.
+
+## Agent engine
+
+`tapestry-core::engine` (`AgentEngine`, `AgentEngineBuilder`, `EngineConfig`,
+`AgentProfile`, `ToolFilter`, `TurnResources`) is a process-level resource pool
+that lets one process declare its LLM, tools, skills and agent profiles once
+and share them across threads, with hot-reloadable configuration. It is
+**additive**: `AgentLoop` and `ThreadBuilder` keep working exactly as before,
+and `TapestryThread::builder(model, tools)` still builds a thread the old way.
+`AgentEngine::thread_builder` gives threads an alternative, engine-backed path
+that shares `drive_turn` (the turn prologue plus `Agent::forward_with_hooks`)
+with `AgentLoop::forward`, so both paths produce identical event sequences.
+`tapestry-cli` and `tapestry-server` are both migrated to the engine path;
+`crates/tapestry-core/examples/minimal_turn.rs` demonstrates it directly
+against `MockLlm`.
+
+> **Implementation note:** the original design considered *moving*
+> `with_agent_factory`/`with_middleware(s)` off `AgentLoop` onto
+> `AgentEngineBuilder`. The shipped design keeps both paths side by side
+> instead — `AgentLoop` is unchanged, `AgentEngine::forward` resolves
+> `TurnResources` then calls the same shared `drive_turn` helper, and
+> `ThreadBuilder` gained an internal `Backend` enum (`Loop(AgentLoop)` or
+> `Engine { engine, profile, clock }`) to route between them. This kept the
+> change additive instead of breaking `AgentLoop`'s existing public API and
+> its tests.
+
+### Resource pool
+
+`AgentEngine` holds, for the lifetime of the process:
+
+- one `Arc<dyn Llm>`
+- a shared `Arc<ToolRegistry>` built from every `AgentEngineBuilder::tool`/
+  `tools` call plus every tool discovered from each `AgentEngineBuilder::mcp_server`
+  (connected once, during `build()`)
+- a shared `Arc<Skills>` built from every `AgentEngineBuilder::skill`/`skills` call
+- a `BTreeMap<String, AgentFactory>` of named agent implementations, seeded
+  with `"react"` (`REACT_AGENT_KIND`) -> `ReactAgent::new`; `agent_kind(name, factory)`
+  registers more, or replaces `"react"`
+- a fixed list of `Middleware`, applied to every thread the engine creates
+- a hot-swappable `ArcSwap<EngineConfig>` configuration snapshot
+
+`AgentEngineBuilder::build()` is async and fails the whole engine atomically:
+connecting any MCP server, validating the skill set, a duplicate tool name, or
+a tool registered under a name in `FRAMEWORK_TOOL_NAMES` (`load_skill`,
+`recall_history`, `extract_personal_memory` — see below) each abort
+construction with no partially-usable engine returned. It also validates the
+initial `EngineConfig` against the registered agent-kind names before
+returning.
+
+Threads created from the same engine — via `engine.thread_builder(profile)`,
+which validates the profile name exists and returns a `ThreadBuilder` already
+wired to the engine — observe the same `Llm` and the same filtered tool view
+whenever they share a profile (or both use none).
+
+### Config priority
+
+Each turn's effective `ThreadConfig` is built by applying four layers of
+`ThreadSettings` in increasing priority, each only overriding fields it sets
+(`ThreadConfig::apply_settings`, unchanged from the pre-engine thread path):
+
+```text
+built-in defaults  <  thread UpdateSettings  <  engine EngineConfig.defaults  <  selected AgentProfile.settings
+```
+
+The engine's own configuration therefore outranks whatever a thread's client
+sent through `Command::UpdateSettings`; a profile can in turn override the
+engine's global defaults (for example pinning a different `model` or
+`system_prompt`). The first successful `UpdateSettings` still gates `StartTurn`
+and reports the resolved, post-priority `model` in `SessionConfigured` — not
+whatever the client itself requested.
+
+### Per-turn resolution and hot reload
+
+`AgentEngine::resolve(profile_name, &thread_settings) -> Result<TurnResources, CoreError>`
+is called once per turn, not once per thread, and is the mechanism behind hot
+reload: it reads one `Arc<EngineConfig>` snapshot via `ArcSwap::load_full()` and
+uses it for the entire turn, so an `update_config` racing with an in-flight
+turn never changes that turn's view. `TurnResources { config, deps, factory }`
+bundles the merged `ThreadConfig`, a fresh `AgentDeps` (model, filtered
+`ToolRegistry`, skill subset, middleware), and the `AgentFactory` for the
+profile's agent `kind` (`"react"` when unset).
+
+`AgentEngine::update_config(config)` validates the whole incoming
+`EngineConfig` (every profile's `kind` must be a registered agent
+implementation; `ThreadSettings::memory_compression`, if set anywhere, must be
+a valid policy) before atomically swapping it in; a rejected update leaves the
+previous configuration untouched and never changes the resource pool itself
+(no reconnecting MCP servers or reloading skills — rebuild the engine for
+that). Because resolution happens fresh every turn, an update made between two
+turns of the same thread takes effect on the next one with no thread restart
+required.
+
+### Tool allow/deny lists and framework tools
+
+`EngineConfig.tools: ToolFilter { allow: Vec<String>, deny: Vec<String> }` is a
+global list matched against tool names with `*` wildcards (matching any run of
+characters, including none; every other character matches literally and
+case-sensitively). An empty `allow` list means every tool is allowed; `deny`
+always wins when both lists match the same name; an entry that matches no
+tool the engine actually registers is silently inert rather than rejected.
+`resolve` applies this global filter first, then (if the profile specifies an
+explicit tool list) a profile-level subset selection using the same wildcard
+syntax but different empty-list semantics: `tool_filter::matches_any` treats an
+explicit empty list as "select nothing", distinct from `AgentProfile.tools:
+None` ("no subset specified, use the whole globally-allowed pool"). The
+profile subset can only narrow the globally-allowed set, never widen past the
+global `deny` list.
+
+`FRAMEWORK_TOOL_NAMES` (`load_skill`, `recall_history`, `extract_personal_memory`)
+are reserved: `AgentEngineBuilder::build` rejects a registered tool using one of
+these names, and `resolve`/`drive_turn` never gate their presence by the global
+or profile tool lists. Each appears only when its own functional condition
+holds instead: `load_skill` when the resolved skill subset is non-empty
+(`Skills::load_skill_tool()`), `recall_history` when the engine (or, on the
+legacy path, the `AgentLoop`/`ThreadBuilder`) has `with_history_recall()` set,
+and `extract_personal_memory` when `ThreadSettings::personal_memory` is
+enabled for the turn.
+
+### Agent profiles
+
+`EngineConfig.agents: BTreeMap<String, AgentProfile>` names zero or more
+profiles; `AgentProfile { kind: Option<String>, settings: ThreadSettings
+(flattened), tools: Option<Vec<String>>, skills: Option<Vec<String>> }` is
+deserializable from YAML. `kind` selects a registered agent implementation
+(`"react"` when unset); `settings` is this profile's layer in the priority
+chain above; `tools` is an optional wildcard-pattern subset of the
+globally-allowed tools (`None` = the whole pool, `Some(vec![])` = none);
+`skills` is an optional subset of skill names (`None` = every skill, `Some(vec![])`
+= none, selected via `Skills::subset`). A thread created with
+`engine.thread_builder(Some("name"))` for an unknown profile fails immediately;
+if a later `update_config` removes a profile a thread already uses, that
+thread's next `StartTurn` ends with a submission-scoped `Error` event (via
+`resolve`'s lookup failure) and the thread remains usable for later
+submissions scoped to a different (or no) profile.
+
+### Relationship to `ThreadBuilder`
+
+`ThreadBuilder` carries an optional `Arc<AgentEngine>` plus profile name,
+populated by the crate-private `ThreadBuilder::from_engine` that
+`AgentEngine::thread_builder` calls after validating the profile. When present,
+`ThreadBuilder::start` builds a `Backend::Engine { engine, profile, clock }`
+instead of a `Backend::Loop(AgentLoop)`; the thread worker calls
+`AgentEngine::forward` once per turn instead of a fixed `AgentLoop`. **The
+engine-backed path ignores `ThreadBuilder::with_skills`,
+`with_history_recall`, and `trace_reporter`** — those settings have no effect
+when a thread has an engine, because the engine already owns the skill pool,
+`history_recall` flag and `TraceReporter` (set them on `AgentEngineBuilder`
+instead, with the same method names). `ThreadBuilder::agent_loop` is
+similarly inapplicable to the engine path: the agent implementation is chosen
+per turn through the profile's `kind` and the engine's registered
+`agent_kind`s. `TapestryThread::builder(model, tools)` and `TapestryThread::spawn`
+still build the legacy, engine-less `Backend::Loop` path unchanged.
 
 ## v1 protocol surface
 

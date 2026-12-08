@@ -26,5 +26,5 @@
 
 ## 5. 文档与整体检查
 
-- [ ] 5.1 更新 `docs/architecture.md`（engine 资源池、配置优先级、每回合解析、名单与框架工具、profile）和 `AGENTS.md` 架构段落，并更新 `examples/minimal_turn.rs` 演示 engine 用法，`cargo run -p tapestry-core --example minimal_turn` 正常运行
-- [ ] 5.2 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 通过
+- [x] 5.1 更新 `docs/architecture.md`（engine 资源池、配置优先级、每回合解析、名单与框架工具、profile）和 `AGENTS.md` 架构段落，并更新 `examples/minimal_turn.rs` 演示 engine 用法，`cargo run -p tapestry-core --example minimal_turn` 正常运行
+- [x] 5.2 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 通过
