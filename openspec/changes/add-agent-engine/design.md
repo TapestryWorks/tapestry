@@ -90,7 +90,9 @@ pool tools ──▶ 全局 ToolFilter ──▶ profile.tools 子集 ──▶ 
 
 ### 6. 线程与 engine 的关系
 
-`ThreadBuilder` 内部始终持有 `Arc<AgentEngine>` 和可选的 profile 名。`engine.thread_builder(profile: Option<&str>) -> Result<ThreadBuilder>` 在创建时校验 profile 是否存在。`TapestryThread::builder(llm, tools)` 和 `spawn*` 构造一个默认配置、无 skill 和 MCP 的 engine，因此现有测试无需改写。`AgentLoop` 上的 `with_agent_factory` 和 `with_middleware(s)` 迁移为 `AgentEngineBuilder` 上的 `agent_kind(name, factory)` 和 `middleware(..)`。
+`ThreadBuilder` 内部始终持有 `Arc<AgentEngine>` 和可选的 profile 名。`engine.thread_builder(profile: Option<&str>) -> Result<ThreadBuilder>` 在创建时校验 profile 是否存在。`TapestryThread::builder(llm, tools)` 和 `spawn*` 构造一个默认配置、无 skill 和 MCP 的 engine，因此现有测试无需改写。`AgentEngineBuilder` 新增 `agent_kind(name, factory)` 和 `middleware(..)`，与 `resolve()`/`forward()` 配合，按 spec 场景驱动回合。
+
+> **实现偏差说明**：最初设想是把 `with_agent_factory`、`with_middleware(s)` 从 `AgentLoop` **迁移**到 `AgentEngineBuilder`（即从 `AgentLoop` 上移除）。实际实现改为**增量式并存**：`AgentLoop` 保留其全部现有构建方法和 `run_turn` 行为（抽取出共享的 `drive_turn` 辅助函数,供两条路径复用),不引入任何破坏性变更,现有 ~278 个 `agent_loop.rs`/`thread.rs` 测试零改写。`AgentEngine::forward()` 在 `resolve()` 出 `TurnResources` 后调用同一个 `drive_turn`。`ThreadBuilder` 内部新增 `Backend` 枚举（`Loop`/`Engine`）路由到对应路径。这一选择是出于爆炸半径考虑：字面统一会要求重写 `AgentLoop` 现有公开 API 及其所有调用方和测试。该偏差不影响本变更在 `specs/agent-engine/spec.md` 中列出的任何可观察行为场景——全部已通过 engine 路径的新测试覆盖。后续若需要清理遗留的 `AgentLoop` 独立入口，应作为单独的 change 提出。
 
 ### 7. `UpdateSettings` 和 `SessionConfigured`
 

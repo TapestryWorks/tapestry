@@ -7,6 +7,7 @@ pub mod builtin_tools;
 pub mod clock;
 pub mod config;
 pub mod context;
+pub mod engine;
 pub mod error;
 pub mod formatter;
 pub mod mcp;
@@ -33,6 +34,10 @@ pub use agent::{
 pub use builtin_tools::{BuiltinToolsConfig, ReadFileTool, ShellTool, WriteFileTool};
 pub use clock::{Clock, ClockError, ClockReading, FixedClock, SystemClock};
 pub use config::ThreadConfig;
+pub use engine::{
+    AgentEngine, AgentEngineBuilder, AgentProfile, EngineConfig, ToolFilter, TurnResources,
+    FRAMEWORK_TOOL_NAMES, REACT_AGENT_KIND,
+};
 pub use error::CoreError;
 pub use formatter::prompt::{
     render_environment_context, render_system_reminder, render_user, FORCED_FINISH_REMINDER,

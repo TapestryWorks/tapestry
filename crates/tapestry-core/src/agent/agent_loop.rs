@@ -129,37 +129,64 @@ impl AgentLoop {
         name: Option<String>,
         config: &ThreadConfig,
     ) -> Result<(), CoreError> {
-        let turn_start = recorder
-            .record(EventMsg::TurnStarted(TurnStartedEvent {}))
-            .await?;
-        if let Some(context) = next_context_entry(
-            &recorder.messages(),
-            config.include_time_context,
+        drive_turn(
+            recorder,
+            turn_id,
+            content,
+            name,
+            config,
+            self.deps.clone(),
+            &self.agent_factory,
             self.clock.as_ref(),
-        ) {
-            recorder
-                .record(EventMsg::EnvironmentContextUpdated(
-                    EnvironmentContextUpdatedEvent { context },
-                ))
-                .await?;
-        }
-        let user = recorder
-            .record(EventMsg::UserMessage(UserMessageEvent { name, content }))
-            .await?;
-
-        let mut deps = self.deps.clone();
-        if self.history_recall {
-            deps.register_tool(Arc::new(RecallHistoryTool::new(
-                recorder.event_store().clone(),
-                recorder.thread_id(),
-                turn_start.log_position,
-            )));
-        }
-        let mut agent = (self.agent_factory)(deps, config);
-        let mut ctx = TurnContext::new(recorder, config, turn_id);
-        ctx.personal_memory_source = config.personal_memory.then_some(user);
-        agent.forward_with_hooks(&mut ctx).await
+            self.history_recall,
+        )
+        .await
     }
+}
+
+/// Shared turn-running logic: records the turn prologue (environment context,
+/// user message), then drives the per-turn [`Agent`] built by `factory`.
+/// Used by both [`AgentLoop`] (fixed `deps`/`factory`) and
+/// `crate::engine::AgentEngine` (resolved afresh each turn).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn drive_turn(
+    recorder: &mut Recorder,
+    turn_id: TurnId,
+    content: String,
+    name: Option<String>,
+    config: &ThreadConfig,
+    mut deps: AgentDeps,
+    factory: &AgentFactory,
+    clock: &dyn Clock,
+    history_recall: bool,
+) -> Result<(), CoreError> {
+    let turn_start = recorder
+        .record(EventMsg::TurnStarted(TurnStartedEvent {}))
+        .await?;
+    if let Some(context) =
+        next_context_entry(&recorder.messages(), config.include_time_context, clock)
+    {
+        recorder
+            .record(EventMsg::EnvironmentContextUpdated(
+                EnvironmentContextUpdatedEvent { context },
+            ))
+            .await?;
+    }
+    let user = recorder
+        .record(EventMsg::UserMessage(UserMessageEvent { name, content }))
+        .await?;
+
+    if history_recall {
+        deps.register_tool(Arc::new(RecallHistoryTool::new(
+            recorder.event_store().clone(),
+            recorder.thread_id(),
+            turn_start.log_position,
+        )));
+    }
+    let mut agent = factory(deps, config);
+    let mut ctx = TurnContext::new(recorder, config, turn_id);
+    ctx.personal_memory_source = config.personal_memory.then_some(user);
+    agent.forward_with_hooks(&mut ctx).await
 }
 
 #[cfg(test)]

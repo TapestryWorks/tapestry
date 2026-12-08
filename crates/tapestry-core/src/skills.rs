@@ -221,6 +221,27 @@ impl Skills {
         self.skills.is_empty()
     }
 
+    /// Names of every skill in this collection, in sorted order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.skills.keys().map(String::as_str)
+    }
+
+    /// A new collection containing only the already-validated skills named in
+    /// `names` (silently ignoring any that aren't present). Used to build an
+    /// agent profile's skill subset from the engine's shared pool.
+    pub fn subset(&self, names: &[String]) -> Self {
+        let skills = names
+            .iter()
+            .filter_map(|name| {
+                let normalized = normalize_skill_name(name);
+                self.skills
+                    .get(&normalized)
+                    .map(|skill| (normalized, skill.clone()))
+            })
+            .collect();
+        Self { skills }
+    }
+
     /// `load_skill`, ready to register in a [`ToolRegistry`](crate::ToolRegistry).
     /// `None` when the collection is empty.
     pub fn load_skill_tool(&self) -> Option<Arc<dyn Tool>> {
@@ -292,6 +313,36 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    struct NamedSkill(&'static str);
+
+    impl Skill for NamedSkill {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn description(&self) -> &str {
+            "A named skill"
+        }
+        fn content(&self) -> String {
+            format!("{} content", self.0)
+        }
+    }
+
+    #[test]
+    fn subset_selects_only_the_requested_names_and_ignores_unknown_ones() {
+        let skills = Skills::new([
+            Arc::new(NamedSkill("a")) as Arc<dyn Skill>,
+            Arc::new(NamedSkill("b")),
+        ])
+        .unwrap();
+        let subset = skills.subset(&["a".to_owned(), "missing".to_owned()]);
+        assert_eq!(subset.names().collect::<Vec<_>>(), vec!["a"]);
+        assert!(!subset.is_empty());
+
+        let empty = skills.subset(&[]);
+        assert!(empty.is_empty());
+        assert!(empty.catalog().is_none());
+    }
 
     fn write_skill(root: &Path, name: &str, content: &str) -> PathBuf {
         let directory = root.join(name);
