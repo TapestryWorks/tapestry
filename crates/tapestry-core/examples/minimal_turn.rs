@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tapestry_core::{EchoTool, MockModelClient, TapestryThread, ToolRegistry};
+use tapestry_core::{EchoTool, MockLlm, TapestryThread, ToolRegistry};
 use tapestry_protocol::{Command, EventMsg, ThreadSettings};
 
 #[tokio::main]
@@ -10,7 +10,7 @@ async fn main() {
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(EchoTool));
 
-    let (_thread, handle) = TapestryThread::spawn(Arc::new(MockModelClient), Arc::new(tools));
+    let (_thread, handle) = TapestryThread::spawn(Arc::new(MockLlm), Arc::new(tools));
 
     let config_id = handle
         .submit(Command::UpdateSettings {

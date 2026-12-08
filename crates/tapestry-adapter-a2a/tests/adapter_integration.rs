@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use tapestry_adapter_a2a::{A2aAdapter, StreamResponse, TaskState};
-use tapestry_core::{EchoTool, MockModelClient, TapestryThread, ToolRegistry};
+use tapestry_core::{EchoTool, MockLlm, TapestryThread, ToolRegistry};
 use tapestry_protocol::{Command, EventAdapter, ThreadSettings};
 
 #[tokio::test]
 async fn mock_tool_turn_maps_the_complete_event_log_to_a2a() {
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(EchoTool));
-    let (_thread, handle) = TapestryThread::spawn(Arc::new(MockModelClient), Arc::new(tools));
+    let (_thread, handle) = TapestryThread::spawn(Arc::new(MockLlm), Arc::new(tools));
     let mut subscription = handle.subscribe(0).await.unwrap();
 
     let configured = handle

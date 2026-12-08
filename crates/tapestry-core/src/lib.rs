@@ -41,10 +41,7 @@ pub use formatter::Formatter;
 pub use formatter::OpenAiFormatter;
 pub use mcp::{McpLifecycle, McpServerConfig, McpTransport};
 pub use middleware::{HookCtx, Middleware, ToolDecision};
-pub use model::{
-    ChatModel, MockChatModel, MockModelClient, MockResponseModel, ModelClient, ModelStream,
-    ModelStreamSource, ResponseModel,
-};
+pub use model::{Llm, MockLlm, ModelStream, ModelStreamSource};
 pub use personal_memory::EXTRACT_PERSONAL_MEMORY_TOOL_NAME;
 pub use projection::ConversationProjection;
 pub use tapestry_protocol::{
@@ -72,18 +69,14 @@ pub use tool::{EchoTool, Tool, ToolRegistry};
 mod compatibility_tests {
     #[test]
     fn grouped_model_paths_match_crate_root_exports() {
-        use crate::model::{chat_model, response_model};
-
-        let chat: &dyn chat_model::ChatModel = &crate::MockChatModel;
-        let _: &dyn crate::ChatModel = chat;
-        let response: &dyn response_model::ResponseModel = &crate::MockResponseModel;
-        let _: &dyn crate::ResponseModel = response;
+        let model: &dyn crate::model::Llm = &crate::MockLlm;
+        let _: &dyn crate::Llm = model;
     }
 
     #[test]
     fn legacy_model_and_formatter_paths_remain_available() {
-        fn assert_model_client<T: crate::model::ModelClient>() {}
-        assert_model_client::<crate::model::MockModelClient>();
+        fn assert_model_client<T: crate::model::Llm>() {}
+        assert_model_client::<crate::model::MockLlm>();
 
         let _: crate::projection::ConversationProjection =
             crate::formatter::formatter_trait::ConversationProjection::new();
@@ -97,7 +90,7 @@ mod compatibility_tests {
     fn react_agent_matches_the_agent_trait() {
         let agent = crate::ReactAgent::new(
             crate::AgentDeps::new(
-                std::sync::Arc::new(crate::MockModelClient),
+                std::sync::Arc::new(crate::MockLlm),
                 std::sync::Arc::new(crate::ToolRegistry::new()),
             ),
             3,

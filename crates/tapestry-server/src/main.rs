@@ -2,9 +2,7 @@ use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{ensure, Context, Result};
 use clap::Parser;
-use tapestry_core::{
-    GenaiProviderConfig, MockModelClient, ModelClient, OpenAiChatModel, ToolRegistry,
-};
+use tapestry_core::{GenaiProviderConfig, Llm, MockLlm, OpenAiChatModel, ToolRegistry};
 use tapestry_protocol::ThreadSettings;
 use tapestry_server::{router_with_agent_store, Protocol, ServerConfig};
 use tokio::net::TcpListener;
@@ -88,8 +86,8 @@ async fn main() -> Result<()> {
         "base URL must be an HTTP(S) URL without credentials, a query or a fragment"
     );
 
-    let model: Arc<dyn ModelClient> = if args.mock {
-        Arc::new(MockModelClient)
+    let model: Arc<dyn Llm> = if args.mock {
+        Arc::new(MockLlm)
     } else {
         let mut provider = GenaiProviderConfig::new(&args.model);
         if let Some(endpoint) = args.model_endpoint {

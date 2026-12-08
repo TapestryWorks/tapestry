@@ -13,7 +13,7 @@ use crate::agent::AgentLoop;
 use crate::clock::{Clock, SystemClock};
 use crate::config::ThreadConfig;
 use crate::error::CoreError;
-use crate::model::ModelClient;
+use crate::model::Llm;
 use crate::projection::ConversationProjection;
 use crate::recorder::Recorder;
 use crate::session;
@@ -124,7 +124,7 @@ impl ThreadHandle {
 
 /// Configures and starts a [`TapestryThread`].
 pub struct ThreadBuilder {
-    model: Arc<dyn ModelClient>,
+    model: Arc<dyn Llm>,
     tools: Arc<ToolRegistry>,
     clock: Arc<dyn Clock>,
     store: Arc<dyn EventStore>,
@@ -282,7 +282,7 @@ pub struct TapestryThread {
 }
 
 impl TapestryThread {
-    pub fn builder(model: Arc<dyn ModelClient>, tools: Arc<ToolRegistry>) -> ThreadBuilder {
+    pub fn builder(model: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> ThreadBuilder {
         ThreadBuilder {
             model,
             tools,
@@ -295,12 +295,12 @@ impl TapestryThread {
         }
     }
 
-    pub fn spawn(model: Arc<dyn ModelClient>, tools: Arc<ToolRegistry>) -> (Self, ThreadHandle) {
+    pub fn spawn(model: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> (Self, ThreadHandle) {
         Self::builder(model, tools).spawn()
     }
 
     pub fn spawn_with_clock(
-        model: Arc<dyn ModelClient>,
+        model: Arc<dyn Llm>,
         tools: Arc<ToolRegistry>,
         clock: Arc<dyn Clock>,
     ) -> (Self, ThreadHandle) {
@@ -455,7 +455,7 @@ mod tests {
     use crate::formatter::prompt::render_system_reminder;
     use crate::formatter::{Formatter, OpenAiFormatter};
     use crate::middleware::{HookCtx, Middleware, ToolDecision};
-    use crate::model::MockModelClient;
+    use crate::model::MockLlm;
     use crate::store::testing::FlakyStore;
     use crate::store::NewEvent;
     use crate::tool::{EchoTool, ToolRegistry};
@@ -486,7 +486,7 @@ mod tests {
             Self { handle, events }
         }
 
-        async fn spawn(model: Arc<dyn ModelClient>) -> Self {
+        async fn spawn(model: Arc<dyn Llm>) -> Self {
             Self::new(TapestryThread::spawn(model, test_tools()).1).await
         }
 
@@ -548,7 +548,7 @@ mod tests {
     struct HistoryCountModel;
 
     #[async_trait::async_trait]
-    impl ModelClient for HistoryCountModel {
+    impl Llm for HistoryCountModel {
         async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
             Ok(ModelResponse {
                 content: Some(format!("items={}", request_history(&request).len())),
@@ -562,7 +562,7 @@ mod tests {
     struct PromptEcho;
 
     #[async_trait::async_trait]
-    impl ModelClient for PromptEcho {
+    impl Llm for PromptEcho {
         async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
             Ok(ModelResponse {
                 content: request.system_prompt,
@@ -572,24 +572,24 @@ mod tests {
         }
     }
 
-    /// Behaves like [`MockModelClient`] and records every request.
+    /// Behaves like [`MockLlm`] and records every request.
     #[derive(Default)]
     struct RecordingModel {
         requests: Mutex<Vec<ModelRequest>>,
     }
 
     #[async_trait::async_trait]
-    impl ModelClient for RecordingModel {
+    impl Llm for RecordingModel {
         async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
             self.requests.lock().unwrap().push(request.clone());
-            MockModelClient.complete(request).await
+            MockLlm.complete(request).await
         }
     }
 
     struct FailingModel;
 
     #[async_trait::async_trait]
-    impl ModelClient for FailingModel {
+    impl Llm for FailingModel {
         async fn complete(&self, _: ModelRequest) -> Result<ModelResponse, CoreError> {
             Err(CoreError::Model("down".into()))
         }
@@ -638,7 +638,7 @@ mod tests {
 
     #[tokio::test]
     async fn thread_configure_and_turn() {
-        let mut c = Client::spawn(Arc::new(MockModelClient)).await;
+        let mut c = Client::spawn(Arc::new(MockLlm)).await;
         let config_events = c
             .send(Command::UpdateSettings {
                 settings: ThreadSettings {
@@ -666,7 +666,7 @@ mod tests {
 
     #[tokio::test]
     async fn thread_rejects_turn_before_configure() {
-        let mut c = Client::spawn(Arc::new(MockModelClient)).await;
+        let mut c = Client::spawn(Arc::new(MockLlm)).await;
         let events = c.turn("hello", None).await;
         let last = events.last().unwrap();
         assert!(matches!(last.msg, EventMsg::Error(_)));
@@ -751,7 +751,7 @@ mod tests {
     struct RecallModel;
 
     #[async_trait::async_trait]
-    impl ModelClient for RecallModel {
+    impl Llm for RecallModel {
         async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
             let tool_calls = if request.iteration == 0 {
                 assert!(!request.events.iter().any(|event| {
@@ -785,7 +785,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("history.sqlite");
         let store = Arc::new(crate::SqliteEventStore::open(&path).await.unwrap());
-        let (thread, handle) = TapestryThread::builder(Arc::new(MockModelClient), test_tools())
+        let (thread, handle) = TapestryThread::builder(Arc::new(MockLlm), test_tools())
             .event_store(store.clone())
             .spawn();
         let thread_id = handle.thread_id();
@@ -883,7 +883,7 @@ mod tests {
     struct PersonalMemoryModel;
 
     #[async_trait::async_trait]
-    impl ModelClient for PersonalMemoryModel {
+    impl Llm for PersonalMemoryModel {
         async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
             use serde_json::{json, Value};
             use tapestry_protocol::{ToolCall, ToolCallId};
@@ -1067,7 +1067,7 @@ mod tests {
 
     #[tokio::test]
     async fn named_user_is_rendered_for_model() {
-        let mut c = Client::spawn(Arc::new(MockModelClient)).await;
+        let mut c = Client::spawn(Arc::new(MockLlm)).await;
         c.configure().await;
         let events = c.turn("hi", Some("alice")).await;
         assert_eq!(agent_text(&events), "Echo: alice: hi");
@@ -1092,7 +1092,7 @@ mod tests {
 
     #[tokio::test]
     async fn interrupt_reports_enum_reason() {
-        let mut c = Client::spawn(Arc::new(MockModelClient)).await;
+        let mut c = Client::spawn(Arc::new(MockLlm)).await;
         let events = c.send(Command::Interrupt).await;
         match &events.last().unwrap().msg {
             EventMsg::TurnAborted(a) => assert_eq!(a.reason, TurnAbortReason::Interrupted),
@@ -1120,7 +1120,7 @@ mod tests {
         /// Echoes how many time-context entries the request history holds.
         struct ContextCountModel;
         #[async_trait::async_trait]
-        impl ModelClient for ContextCountModel {
+        impl Llm for ContextCountModel {
             async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
                 let n = request_history(&request)
                     .iter()
@@ -1174,7 +1174,7 @@ mod tests {
 
     #[tokio::test]
     async fn after_step_errors_are_recorded_for_the_submission() {
-        let model: Arc<dyn ModelClient> = Arc::new(MockModelClient);
+        let model: Arc<dyn Llm> = Arc::new(MockLlm);
         let agent = AgentLoop::new(model.clone(), test_tools()).with_middleware(Arc::new(
             ThreadMiddleware {
                 tool_calls: Arc::new(AtomicUsize::new(0)),
@@ -1220,7 +1220,7 @@ mod tests {
 
     #[tokio::test]
     async fn middleware_state_persists_across_turns_without_extra_events() {
-        let model: Arc<dyn ModelClient> = Arc::new(RecordingModel::default());
+        let model: Arc<dyn Llm> = Arc::new(RecordingModel::default());
         let tool_calls = Arc::new(AtomicUsize::new(0));
         let agent = AgentLoop::new(model.clone(), test_tools()).with_middleware(Arc::new(
             ThreadMiddleware {
@@ -1274,7 +1274,7 @@ mod tests {
 
     #[tokio::test]
     async fn thread_uses_custom_forward_from_agent_loop_factory() {
-        let model: Arc<dyn ModelClient> = Arc::new(MockModelClient);
+        let model: Arc<dyn Llm> = Arc::new(MockLlm);
         let loop_with_policy = AgentLoop::new(model.clone(), test_tools())
             .with_agent_factory(|deps, _| Box::new(ThreadPolicy { deps }));
         let (_thread, handle) = TapestryThread::builder(model, test_tools())
@@ -1314,7 +1314,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_subscribers_each_receive_the_whole_turn() {
-        let (_t, handle) = TapestryThread::spawn(Arc::new(MockModelClient), test_tools());
+        let (_t, handle) = TapestryThread::spawn(Arc::new(MockLlm), test_tools());
         let mut first = Client::new(handle.clone()).await;
         let mut second = handle.subscribe(0).await.unwrap();
         first.configure().await;
@@ -1342,7 +1342,7 @@ mod tests {
     #[tokio::test]
     async fn store_failure_ends_submission_and_thread_keeps_running() {
         let store = Arc::new(FlakyStore::default());
-        let (_t, handle) = TapestryThread::builder(Arc::new(MockModelClient), test_tools())
+        let (_t, handle) = TapestryThread::builder(Arc::new(MockLlm), test_tools())
             .event_store(store.clone())
             .spawn();
         let mut c = Client::new(handle.clone()).await;
@@ -1457,7 +1457,7 @@ mod tests {
     #[tokio::test]
     async fn injected_store_receives_every_event() {
         let store = Arc::new(InMemoryEventStore::new());
-        let (_t, handle) = TapestryThread::builder(Arc::new(MockModelClient), test_tools())
+        let (_t, handle) = TapestryThread::builder(Arc::new(MockLlm), test_tools())
             .event_store(store.clone())
             .spawn();
         let mut c = Client::new(handle.clone()).await;
@@ -1551,7 +1551,7 @@ mod tests {
     async fn invalid_memory_settings_are_rejected_before_configuring() {
         use tapestry_protocol::{MemoryCompression, MemoryCompressionMode};
 
-        let mut client = Client::spawn(Arc::new(MockModelClient)).await;
+        let mut client = Client::spawn(Arc::new(MockLlm)).await;
         let events = client
             .send(Command::UpdateSettings {
                 settings: ThreadSettings {
@@ -1722,7 +1722,7 @@ mod tests {
     #[tokio::test]
     async fn resumed_thread_is_unconfigured() {
         let store = Arc::new(InMemoryEventStore::new());
-        let (thread, handle) = TapestryThread::builder(Arc::new(MockModelClient), test_tools())
+        let (thread, handle) = TapestryThread::builder(Arc::new(MockLlm), test_tools())
             .event_store(store.clone())
             .spawn();
         let mut c = Client::new(handle).await;
@@ -1731,7 +1731,7 @@ mod tests {
         let thread_id = thread.thread_id();
         drop((thread, c));
 
-        let (_t, handle) = TapestryThread::builder(Arc::new(MockModelClient), test_tools())
+        let (_t, handle) = TapestryThread::builder(Arc::new(MockLlm), test_tools())
             .event_store(store)
             .resume(thread_id)
             .await
@@ -1745,11 +1745,11 @@ mod tests {
 #[cfg(test)]
 mod managed_session_tests {
     use super::*;
-    use crate::MockModelClient;
+    use crate::MockLlm;
     use tapestry_protocol::ThreadSettings;
 
     fn builder(store: Arc<dyn EventStore>, agent: &str) -> ThreadBuilder {
-        TapestryThread::builder(Arc::new(MockModelClient), Arc::new(ToolRegistry::new()))
+        TapestryThread::builder(Arc::new(MockLlm), Arc::new(ToolRegistry::new()))
             .event_store(store)
             .agent_namespace(agent)
     }

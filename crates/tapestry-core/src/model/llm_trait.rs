@@ -5,9 +5,9 @@ use crate::error::CoreError;
 
 use crate::model::ModelStream;
 
-/// Produces a chat completion from the event snapshot in a request.
+/// Produces a completion from the event snapshot in a request.
 #[async_trait]
-pub trait ChatModel: Send + Sync {
+pub trait Llm: Send + Sync {
     async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError>;
 
     /// Streamed variant of [`complete`](Self::complete). The default yields
@@ -26,7 +26,7 @@ mod tests {
     struct CompleteOnly;
 
     #[async_trait]
-    impl ChatModel for CompleteOnly {
+    impl Llm for CompleteOnly {
         async fn complete(&self, _request: ModelRequest) -> Result<ModelResponse, CoreError> {
             Ok(ModelResponse {
                 content: Some("whole".into()),

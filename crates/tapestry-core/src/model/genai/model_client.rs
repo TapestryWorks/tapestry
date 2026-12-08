@@ -12,10 +12,10 @@ use super::mapping::{
 use super::service::GenaiChatService;
 use crate::error::CoreError;
 use crate::formatter::{Formatter, OpenAiFormatter};
-use crate::model::{ChatModel, ModelStream, ModelStreamSource};
+use crate::model::{Llm, ModelStream, ModelStreamSource};
 use tapestry_protocol::{ModelRequest, ModelResponse, ModelStreamItem};
 
-/// [`ChatModel`] backed by the [`genai`](https://crates.io/crates/genai) crate.
+/// [`Llm`] backed by the [`genai`](https://crates.io/crates/genai) crate.
 #[derive(Clone)]
 pub struct GenaiModelClient {
     service: GenaiChatService,
@@ -75,7 +75,7 @@ impl GenaiModelClient {
 }
 
 #[async_trait]
-impl ChatModel for GenaiModelClient {
+impl Llm for GenaiModelClient {
     async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
         let chat_req =
             model_request_to_chat_request_with_formatter(&request, self.formatter.as_ref());
@@ -147,7 +147,7 @@ mod tests {
 
     use super::*;
     use crate::formatter::Formatter;
-    use crate::{OpenAiChatModel, OpenAiResponseModel, ResponseModel};
+    use crate::{Llm, OpenAiChatModel, OpenAiResponseModel};
 
     fn request() -> ModelRequest {
         ModelRequest {
@@ -271,7 +271,7 @@ mod tests {
         )
         .await;
         let model = OpenAiResponseModel::from_config(&config).unwrap();
-        let response = timeout(Duration::from_secs(5), model.respond(request()))
+        let response = timeout(Duration::from_secs(5), model.complete(request()))
             .await
             .unwrap();
         server.await.unwrap();
@@ -381,7 +381,7 @@ mod tests {
         let model = OpenAiResponseModel::from_config(&config)
             .unwrap()
             .with_formatter(Arc::new(MarkerFormatter));
-        let response = model.respond(request()).await.unwrap();
+        let response = model.complete(request()).await.unwrap();
         server.await.unwrap();
         assert_eq!(
             response.content.as_deref(),

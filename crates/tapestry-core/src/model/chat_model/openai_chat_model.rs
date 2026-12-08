@@ -3,11 +3,10 @@ use genai::adapter::AdapterKind;
 use std::sync::Arc;
 use tapestry_protocol::{ModelRequest, ModelResponse};
 
-use super::ChatModel;
 use crate::error::CoreError;
 use crate::formatter::Formatter;
 use crate::model::genai::{GenaiModelClient, GenaiProviderConfig};
-use crate::model::ModelStream;
+use crate::model::{Llm, ModelStream};
 
 /// OpenAI Chat Completions client (`/v1/chat/completions`).
 #[derive(Clone)]
@@ -42,7 +41,7 @@ impl OpenAiChatModel {
 }
 
 #[async_trait]
-impl ChatModel for OpenAiChatModel {
+impl Llm for OpenAiChatModel {
     async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
         self.0.complete(request).await
     }

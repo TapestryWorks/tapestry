@@ -289,7 +289,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::EchoTool;
-    use crate::{MockModelClient, TapestryThread};
+    use crate::{MockLlm, TapestryThread};
 
     async fn read_http_request(socket: &mut TcpStream) -> (String, HashMap<String, String>, Value) {
         let mut socket = BufReader::new(socket);
@@ -557,8 +557,7 @@ mod tests {
         assert_eq!(failure.status, ToolCallStatus::Failed);
         assert_eq!(failure.output, "rejected");
 
-        let (_thread, handle) =
-            TapestryThread::spawn(Arc::new(MockModelClient), Arc::new(registry));
+        let (_thread, handle) = TapestryThread::spawn(Arc::new(MockLlm), Arc::new(registry));
         let settings_id = handle
             .submit(AgentCommand::UpdateSettings {
                 settings: ThreadSettings {

@@ -13,7 +13,7 @@ use tapestry_protocol::{
 use crate::config::ThreadConfig;
 use crate::error::CoreError;
 use crate::middleware::{AuxiliaryModelCall, HookCtx, Middleware, ToolDecision};
-use crate::model::ModelClient;
+use crate::model::Llm;
 use crate::recorder::Recorder;
 use crate::reminder::ReminderQueue;
 use crate::tool::ToolRegistry;
@@ -49,13 +49,13 @@ pub struct TurnOutcome {
 /// Model, tools and middleware dependencies for an [`Agent`].
 #[derive(Clone)]
 pub struct AgentDeps {
-    model: Arc<dyn ModelClient>,
+    model: Arc<dyn Llm>,
     tools: Arc<ToolRegistry>,
     middlewares: Vec<Arc<dyn Middleware>>,
 }
 
 impl AgentDeps {
-    pub fn new(model: Arc<dyn ModelClient>, tools: Arc<ToolRegistry>) -> Self {
+    pub fn new(model: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> Self {
         Self {
             model,
             tools,
@@ -84,7 +84,7 @@ impl AgentDeps {
         Arc::make_mut(&mut self.tools).register(tool);
     }
 
-    pub fn model(&self) -> &Arc<dyn ModelClient> {
+    pub fn model(&self) -> &Arc<dyn Llm> {
         &self.model
     }
 
@@ -364,7 +364,7 @@ pub struct ReasoningOutput {
 pub trait Agent: Send + Sync {
     fn deps(&self) -> &AgentDeps;
 
-    fn model(&self) -> &Arc<dyn ModelClient> {
+    fn model(&self) -> &Arc<dyn Llm> {
         self.deps().model()
     }
 
@@ -787,7 +787,7 @@ mod tests {
 
     use super::*;
     use crate::clock::FixedClock;
-    use crate::model::MockModelClient;
+    use crate::model::MockLlm;
     use crate::store::InMemoryEventStore;
     use crate::tool::ToolRegistry;
 
@@ -898,7 +898,7 @@ mod tests {
             include_time_context: false,
             ..ThreadConfig::default()
         };
-        let deps = AgentDeps::new(Arc::new(MockModelClient), Arc::new(ToolRegistry::new()));
+        let deps = AgentDeps::new(Arc::new(MockLlm), Arc::new(ToolRegistry::new()));
         let mut agent = crate::agent::ReactAgent::new(deps, 1);
         let mut ctx = TurnContext::new(&mut recorder, &config, TurnId::new());
         agent.forward_with_hooks(&mut ctx).await.unwrap();

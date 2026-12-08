@@ -8,9 +8,7 @@ use crate::error::CoreError;
 use crate::formatter::prompt::render_user;
 use crate::formatter::{Formatter, OpenAiFormatter};
 
-use crate::model::ModelStream;
-
-use super::ChatModel;
+use crate::model::{Llm, ModelStream};
 
 fn usage(input_tokens: u64, output_tokens: u64) -> TokenUsage {
     TokenUsage {
@@ -30,10 +28,10 @@ fn usage(input_tokens: u64, output_tokens: u64) -> TokenUsage {
 /// Environment context and system reminder items are not user messages and
 /// are never echoed.
 #[derive(Debug, Default)]
-pub struct MockChatModel;
+pub struct MockLlm;
 
 #[async_trait]
-impl ChatModel for MockChatModel {
+impl Llm for MockLlm {
     async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
         let history = OpenAiFormatter.events_to_items(&request.events);
         let Some((idx, name, content)) =
@@ -199,8 +197,8 @@ mod tests {
     #[tokio::test]
     async fn mock_stream_deltas_concatenate_to_complete_text() {
         let req = request(vec![ConversationItem::user(None, "hello  big world")], 0);
-        let expected = MockChatModel.complete(req.clone()).await.unwrap();
-        let items = drain(MockChatModel.stream(req).await.unwrap()).await;
+        let expected = MockLlm.complete(req.clone()).await.unwrap();
+        let items = drain(MockLlm.stream(req).await.unwrap()).await;
         let (last, deltas) = items.split_last().unwrap();
         assert!(deltas.len() > 1);
         let text: String = deltas
@@ -220,14 +218,14 @@ mod tests {
     #[tokio::test]
     async fn mock_stream_without_text_has_no_deltas() {
         let req = request(vec![ConversationItem::user(None, "tool:echo")], 0);
-        let items = drain(MockChatModel.stream(req).await.unwrap()).await;
+        let items = drain(MockLlm.stream(req).await.unwrap()).await;
         assert_eq!(items.len(), 1);
         assert!(matches!(items[0], Ok(ModelStreamItem::Completed { .. })));
     }
 
     #[tokio::test]
     async fn mock_echoes_plain_message() {
-        let response = MockChatModel
+        let response = MockLlm
             .complete(request(vec![ConversationItem::user(None, "hello")], 0))
             .await
             .unwrap();
@@ -238,7 +236,7 @@ mod tests {
 
     #[tokio::test]
     async fn mock_uses_name_prefix_for_named_user() {
-        let response = MockChatModel
+        let response = MockLlm
             .complete(request(
                 vec![ConversationItem::user(Some("alice".into()), "hi")],
                 0,
@@ -252,7 +250,7 @@ mod tests {
     async fn mock_requests_tool_then_summarizes() {
         let user = ConversationItem::user(None, "please tool:echo now");
 
-        let first = MockChatModel
+        let first = MockLlm
             .complete(request(vec![user.clone()], 0))
             .await
             .unwrap();
@@ -260,7 +258,7 @@ mod tests {
         assert_eq!(first.tool_calls[0].name, "echo");
 
         let call = first.tool_calls[0].clone();
-        let second = MockChatModel
+        let second = MockLlm
             .complete(request(
                 vec![
                     user,
@@ -278,7 +276,7 @@ mod tests {
     #[tokio::test]
     async fn mock_ignores_tool_results_of_earlier_turns() {
         let call = ToolCall::new(ToolCallId::generate(), "echo", serde_json::Value::Null);
-        let response = MockChatModel
+        let response = MockLlm
             .complete(request(
                 vec![
                     ConversationItem::user(None, "tool:echo"),
@@ -296,7 +294,7 @@ mod tests {
 
     #[tokio::test]
     async fn mock_does_not_echo_structured_items() {
-        let response = MockChatModel
+        let response = MockLlm
             .complete(request(
                 vec![
                     ConversationItem::user(None, "question"),

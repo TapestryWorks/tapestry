@@ -307,8 +307,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        AgentLoop, EventStore, EventSubscription, HookCtx, InMemoryEventStore, Middleware,
-        MockModelClient, ModelClient, TapestryThread, ThreadHandle, ToolRegistry,
+        AgentLoop, EventStore, EventSubscription, HookCtx, InMemoryEventStore, Llm, Middleware,
+        MockLlm, TapestryThread, ThreadHandle, ToolRegistry,
     };
 
     #[derive(Default)]
@@ -319,7 +319,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl ModelClient for SummaryModel {
+    impl Llm for SummaryModel {
         async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
             self.requests.lock().unwrap().push(request.clone());
             if request
@@ -342,7 +342,7 @@ mod tests {
                     },
                 });
             }
-            MockModelClient.complete(request).await
+            MockLlm.complete(request).await
         }
     }
 
@@ -655,7 +655,7 @@ mod tests {
     #[tokio::test]
     async fn trigger_is_exclusive_and_target_is_strict() {
         let (_thread, handle) =
-            TapestryThread::spawn(Arc::new(MockModelClient), Arc::new(ToolRegistry::new()));
+            TapestryThread::spawn(Arc::new(MockLlm), Arc::new(ToolRegistry::new()));
         let mut events = handle.subscribe(0).await.unwrap();
         let first_question = "first question";
         let next_question = "next question";

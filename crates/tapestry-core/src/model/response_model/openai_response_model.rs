@@ -3,11 +3,10 @@ use genai::adapter::AdapterKind;
 use std::sync::Arc;
 use tapestry_protocol::{ModelRequest, ModelResponse};
 
-use super::ResponseModel;
 use crate::error::CoreError;
 use crate::formatter::Formatter;
 use crate::model::genai::{GenaiModelClient, GenaiProviderConfig};
-use crate::model::{ChatModel, ModelStream};
+use crate::model::{Llm, ModelStream};
 
 /// OpenAI Responses client (`/v1/responses`).
 ///
@@ -35,8 +34,8 @@ impl OpenAiResponseModel {
 }
 
 #[async_trait]
-impl ResponseModel for OpenAiResponseModel {
-    async fn respond(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
+impl Llm for OpenAiResponseModel {
+    async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
         self.0.complete(request).await
     }
 

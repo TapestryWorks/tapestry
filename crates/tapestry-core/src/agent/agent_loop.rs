@@ -9,7 +9,7 @@ use crate::config::ThreadConfig;
 use crate::context::next_context_entry;
 use crate::error::CoreError;
 use crate::middleware::Middleware;
-use crate::model::ModelClient;
+use crate::model::Llm;
 use crate::recall::RecallHistoryTool;
 use crate::recorder::Recorder;
 use crate::telemetry::TraceReporter;
@@ -28,12 +28,12 @@ pub struct AgentLoop {
 }
 
 impl AgentLoop {
-    pub fn new(model: Arc<dyn ModelClient>, tools: Arc<ToolRegistry>) -> Self {
+    pub fn new(model: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> Self {
         Self::with_clock(model, tools, Arc::new(SystemClock))
     }
 
     pub fn with_clock(
-        model: Arc<dyn ModelClient>,
+        model: Arc<dyn Llm>,
         tools: Arc<ToolRegistry>,
         clock: Arc<dyn Clock>,
     ) -> Self {
@@ -169,7 +169,7 @@ mod tests {
     use crate::agent::{ReasoningOutput, StepOutput, TurnContext, TurnOutcome, TurnStep};
     use crate::clock::FixedClock;
     use crate::middleware::{HookCtx, ToolDecision};
-    use crate::model::{MockModelClient, ModelStream};
+    use crate::model::{MockLlm, ModelStream};
     use crate::projection::ConversationProjection;
     use crate::store::testing::FlakyStore;
     use crate::store::{EventStore, InMemoryEventStore};
@@ -199,7 +199,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl ModelClient for ScriptedModel {
+    impl Llm for ScriptedModel {
         async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
             self.requests.lock().unwrap().push(request);
             self.script
@@ -214,7 +214,7 @@ mod tests {
     struct NonStreaming<M>(M);
 
     #[async_trait]
-    impl<M: ModelClient> ModelClient for NonStreaming<M> {
+    impl<M: Llm> Llm for NonStreaming<M> {
         async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
             self.0.complete(request).await
         }
@@ -230,7 +230,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl ModelClient for StreamScript {
+    impl Llm for StreamScript {
         async fn complete(&self, _request: ModelRequest) -> Result<ModelResponse, CoreError> {
             unreachable!("the agent loop only streams")
         }
@@ -776,7 +776,7 @@ mod tests {
 
     impl Harness {
         fn with_store(
-            model: Arc<dyn ModelClient>,
+            model: Arc<dyn Llm>,
             clock: Arc<FixedClock>,
             config: ThreadConfig,
             store: Arc<dyn EventStore>,
@@ -791,12 +791,12 @@ mod tests {
             }
         }
 
-        fn new(model: Arc<dyn ModelClient>, clock: Arc<FixedClock>, config: ThreadConfig) -> Self {
+        fn new(model: Arc<dyn Llm>, clock: Arc<FixedClock>, config: ThreadConfig) -> Self {
             Self::with_store(model, clock, config, Arc::new(InMemoryEventStore::new()))
         }
 
         /// Time context has dedicated tests; elsewhere keep the history exact.
-        fn without_time(model: Arc<dyn ModelClient>, config: &ThreadConfig) -> Self {
+        fn without_time(model: Arc<dyn Llm>, config: &ThreadConfig) -> Self {
             Self::new(
                 model,
                 Arc::new(FixedClock::new("2026-11-04", "UTC")),
@@ -852,7 +852,7 @@ mod tests {
     }
 
     async fn run(
-        model: Arc<dyn ModelClient>,
+        model: Arc<dyn Llm>,
         message: &str,
         config: &ThreadConfig,
     ) -> (Result<(), CoreError>, Vec<Event>, Harness) {
@@ -904,8 +904,7 @@ mod tests {
 
     #[tokio::test]
     async fn direct_answer_event_order() {
-        let (result, events, h) =
-            run(Arc::new(MockModelClient), "hello", &ThreadConfig::default()).await;
+        let (result, events, h) = run(Arc::new(MockLlm), "hello", &ThreadConfig::default()).await;
         result.unwrap();
         assert_eq!(
             kinds(&events),
@@ -934,10 +933,8 @@ mod tests {
 
     #[tokio::test]
     async fn tool_turn_event_order_envelope_and_history() {
-        let mut h = Harness::without_time(
-            Arc::new(NonStreaming(MockModelClient)),
-            &ThreadConfig::default(),
-        );
+        let mut h =
+            Harness::without_time(Arc::new(NonStreaming(MockLlm)), &ThreadConfig::default());
         let (result, events, sid) = h.turn("please tool:echo now").await;
         result.unwrap();
         assert_eq!(
@@ -993,7 +990,7 @@ mod tests {
 
     #[tokio::test]
     async fn streaming_mock_tool_turn_emits_deltas_with_one_message_id() {
-        let mut h = Harness::without_time(Arc::new(MockModelClient), &ThreadConfig::default());
+        let mut h = Harness::without_time(Arc::new(MockLlm), &ThreadConfig::default());
         let (result, events, _) = h.turn("please tool:echo now").await;
         result.unwrap();
         let kinds = kinds(&events);
@@ -1095,7 +1092,7 @@ mod tests {
 
     #[tokio::test]
     async fn user_message_event_carries_name() {
-        let mut h = Harness::without_time(Arc::new(MockModelClient), &ThreadConfig::default());
+        let mut h = Harness::without_time(Arc::new(MockLlm), &ThreadConfig::default());
         h.recorder.begin_submission(SubmissionId::new());
         h.agent
             .forward(
@@ -1309,7 +1306,7 @@ mod tests {
         let store = Arc::new(FlakyStore::default());
         store.fail_after(1);
         let mut h = Harness::with_store(
-            Arc::new(MockModelClient),
+            Arc::new(MockLlm),
             Arc::new(FixedClock::new("2026-11-04", "UTC")),
             ThreadConfig {
                 include_time_context: false,
@@ -1516,7 +1513,7 @@ mod tests {
     async fn events_carry_clock_timestamp() {
         let clock = Arc::new(FixedClock::new("2026-11-04", "UTC"));
         clock.set_unix_millis(1_234);
-        let mut h = Harness::new(Arc::new(MockModelClient), clock, ThreadConfig::default());
+        let mut h = Harness::new(Arc::new(MockLlm), clock, ThreadConfig::default());
         let (_, events, _) = h.turn("hi").await;
         assert!(events.iter().all(|e| e.timestamp_ms == 1_234));
     }
@@ -1551,7 +1548,7 @@ mod tests {
     async fn turn_hooks_bracket_other_hooks_and_precede_turn_complete() {
         let trace = Arc::new(Mutex::new(Vec::new()));
         let turn_complete_seen = Arc::new(AtomicBool::new(false));
-        let mut h = Harness::without_time(Arc::new(MockModelClient), &ThreadConfig::default());
+        let mut h = Harness::without_time(Arc::new(MockLlm), &ThreadConfig::default());
         let mut probe = Probe::new("one", trace.clone());
         probe.event_store = Some(h.store.clone());
         probe.turn_complete_seen = Some(turn_complete_seen.clone());

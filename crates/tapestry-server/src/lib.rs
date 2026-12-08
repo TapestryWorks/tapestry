@@ -20,7 +20,7 @@ use clap::ValueEnum;
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tapestry_core::{EventStore, InMemoryEventStore, ModelClient, ToolRegistry};
+use tapestry_core::{EventStore, InMemoryEventStore, Llm, ToolRegistry};
 use tapestry_protocol::{Command, ThreadId, ThreadSettings, TurnId};
 use url::Url;
 
@@ -52,7 +52,7 @@ pub struct NativeSessionPrincipal(pub String);
 #[derive(Clone)]
 struct ServerState {
     config: ServerConfig,
-    model: Arc<dyn ModelClient>,
+    model: Arc<dyn Llm>,
     tools: Arc<ToolRegistry>,
     tasks: Arc<tasks::TaskStore>,
     store: Arc<dyn EventStore>,
@@ -61,17 +61,13 @@ struct ServerState {
 }
 
 /// Build an Axum router hosting the selected protocols.
-pub fn router(
-    config: ServerConfig,
-    model: Arc<dyn ModelClient>,
-    tools: Arc<ToolRegistry>,
-) -> Router {
+pub fn router(config: ServerConfig, model: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> Router {
     router_with_store(config, model, tools, Arc::new(InMemoryEventStore::new()))
 }
 
 pub fn router_with_store(
     config: ServerConfig,
-    model: Arc<dyn ModelClient>,
+    model: Arc<dyn Llm>,
     tools: Arc<ToolRegistry>,
     store: Arc<dyn EventStore>,
 ) -> Router {
@@ -82,7 +78,7 @@ pub fn router_with_store(
 /// deployments must enable require_principal and install trusted auth middleware.
 pub fn router_with_agent_store(
     config: ServerConfig,
-    model: Arc<dyn ModelClient>,
+    model: Arc<dyn Llm>,
     tools: Arc<ToolRegistry>,
     store: Arc<dyn EventStore>,
     agent_id: impl Into<String>,

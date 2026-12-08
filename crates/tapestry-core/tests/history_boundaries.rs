@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use tapestry_core::projection::ConversationProjection;
 use tapestry_core::store::{EventStore, EventSubscription, InMemoryEventStore, SqliteEventStore};
-use tapestry_core::{
-    CoreError, MockModelClient, ModelClient, TapestryThread, ThreadHandle, ToolRegistry,
-};
+use tapestry_core::{CoreError, Llm, MockLlm, TapestryThread, ThreadHandle, ToolRegistry};
 use tapestry_protocol::{
     Command, Event, EventMsg, MemoryCompression, MemoryCompressionMode, ModelRequest,
     ModelResponse, SubmissionId, ThreadId, ThreadSettings,
@@ -18,9 +16,9 @@ struct RecordingModel {
 }
 
 #[async_trait::async_trait]
-impl ModelClient for RecordingModel {
+impl Llm for RecordingModel {
     async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
-        let response = MockModelClient.complete(request.clone()).await?;
+        let response = MockLlm.complete(request.clone()).await?;
         self.requests.lock().unwrap().push(request);
         Ok(response)
     }
@@ -49,7 +47,7 @@ async fn assert_replay<S: EventStore + 'static>(
 ) {
     let session = ThreadId::new();
     let (thread, handle, first_turn) =
-        TapestryThread::builder(Arc::new(MockModelClient), Arc::new(ToolRegistry::new()))
+        TapestryThread::builder(Arc::new(MockLlm), Arc::new(ToolRegistry::new()))
             .event_store(writer)
             .start_session(
                 Some(session),

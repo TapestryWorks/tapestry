@@ -514,7 +514,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::{EchoTool, MockModelClient, ModelClient, TapestryThread, ToolRegistry};
+    use crate::{EchoTool, Llm, MockLlm, TapestryThread, ToolRegistry};
 
     async fn receive(
         listener: &TcpListener,
@@ -555,7 +555,7 @@ mod tests {
 
     async fn run_turn(
         reporter: TraceReporter,
-        model: Arc<dyn ModelClient>,
+        model: Arc<dyn Llm>,
         prompt: &str,
         max_tool_iterations: Option<u32>,
     ) -> Vec<tapestry_protocol::Event> {
@@ -670,7 +670,7 @@ mod tests {
         let (events, (langfuse_headers, langfuse_payload), (mlflow_headers, mlflow_payload)) = tokio::join!(
             run_turn(
                 reporter,
-                Arc::new(MockModelClient),
+                Arc::new(MockLlm),
                 "tool:echo private prompt text",
                 None,
             ),
@@ -800,12 +800,7 @@ mod tests {
         .unwrap()])
         .unwrap();
         let (events, (_, payload)) = tokio::join!(
-            run_turn(
-                reporter,
-                Arc::new(MockModelClient),
-                "tool:echo hello",
-                Some(1)
-            ),
+            run_turn(reporter, Arc::new(MockLlm), "tool:echo hello", Some(1)),
             receive(&listener, "200 OK"),
         );
         let EventMsg::TurnComplete(complete) = &events.last().unwrap().msg else {
@@ -831,7 +826,7 @@ mod tests {
     struct FailingModel;
 
     #[async_trait]
-    impl ModelClient for FailingModel {
+    impl Llm for FailingModel {
         async fn complete(&self, _: ModelRequest) -> Result<ModelResponse, CoreError> {
             Err(CoreError::Model("private upstream error".into()))
         }

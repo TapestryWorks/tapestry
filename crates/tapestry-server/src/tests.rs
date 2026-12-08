@@ -6,7 +6,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use serde_json::Value;
-use tapestry_core::{CoreError, MockModelClient, ModelStream};
+use tapestry_core::{CoreError, MockLlm, ModelStream};
 use tapestry_protocol::{Event, EventMsg, ModelRequest, ModelResponse, ModelStreamItem, TurnId};
 use tokio::sync::Notify;
 use tower::ServiceExt;
@@ -14,10 +14,10 @@ use tower::ServiceExt;
 use super::*;
 
 fn app(protocols: Vec<Protocol>) -> Router {
-    with_model(protocols, Arc::new(MockModelClient))
+    with_model(protocols, Arc::new(MockLlm))
 }
 
-fn with_model(protocols: Vec<Protocol>, model: Arc<dyn ModelClient>) -> Router {
+fn with_model(protocols: Vec<Protocol>, model: Arc<dyn Llm>) -> Router {
     router(
         ServerConfig {
             protocols,
@@ -269,7 +269,7 @@ const PRIVATE_PROVIDER_ERROR: &str = "simulated private provider failure";
 struct FailingModel;
 
 #[async_trait::async_trait]
-impl ModelClient for FailingModel {
+impl Llm for FailingModel {
     async fn complete(&self, _request: ModelRequest) -> Result<ModelResponse, CoreError> {
         Err(CoreError::Model(PRIVATE_PROVIDER_ERROR.into()))
     }
@@ -373,12 +373,12 @@ impl Drop for NotifyOnDrop<'_> {
 }
 
 #[async_trait::async_trait]
-impl ModelClient for ControlledModel {
+impl Llm for ControlledModel {
     async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
         let _guard = NotifyOnDrop(&self.dropped);
         self.started.notify_one();
         self.release.notified().await;
-        MockModelClient.complete(request).await
+        MockLlm.complete(request).await
     }
 }
 
@@ -576,7 +576,7 @@ async fn task_listing_is_scoped_paginated_and_respects_artifact_filter() {
 struct BurstModel;
 
 #[async_trait::async_trait]
-impl ModelClient for BurstModel {
+impl Llm for BurstModel {
     async fn complete(&self, _: ModelRequest) -> Result<ModelResponse, CoreError> {
         Ok(ModelResponse {
             content: Some("x".repeat(128)),
@@ -652,7 +652,7 @@ async fn slow_a2a_stream_recovers_artifact_and_terminal_frames() {
 struct RecordingModel(std::sync::Mutex<Vec<(tapestry_core::TurnIdentity, usize)>>);
 
 #[async_trait::async_trait]
-impl ModelClient for RecordingModel {
+impl Llm for RecordingModel {
     async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
         let users = request
             .events
@@ -663,7 +663,7 @@ impl ModelClient for RecordingModel {
             .lock()
             .unwrap()
             .push((tapestry_core::TurnIdentity::current().unwrap(), users));
-        MockModelClient.complete(request).await
+        MockLlm.complete(request).await
     }
 }
 
