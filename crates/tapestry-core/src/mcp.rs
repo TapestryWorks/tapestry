@@ -1,6 +1,8 @@
 //! Register tools from external Model Context Protocol servers.
 
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +25,7 @@ use crate::{CoreError, Tool, ToolRegistry};
 pub enum McpTransport {
     /// Launch a local executable and communicate over stdin and stdout.
     Stdio(Command),
-    /// Connect to an HTTP(S) MCP endpoint. Bearer authentication requires HTTPS.
+    /// Connect to an HTTP(S) MCP endpoint. A bearer token requires HTTPS.
     StreamableHttp {
         url: String,
         bearer_token: Option<String>,
@@ -57,19 +59,71 @@ impl McpLifecycle {
     }
 }
 
-/// Settings for connecting to one MCP server and discovering its tools.
-pub struct McpServerConfig {
-    /// Namespace of the server in the registry. Use 1–32 ASCII letters, digits,
-    /// hyphens or underscores.
-    pub name: String,
-    pub transport: McpTransport,
-    pub lifecycle: McpLifecycle,
-    /// Deadline for connection and discovery together, and for each tool call.
-    pub timeout: Duration,
+/// An external source of tools, discovered and connected to once.
+///
+/// Implementations return tools under their original, unqualified remote
+/// names: the framework function [`connect_mcp`] applies the
+/// `mcp__{server}__{tool}` naming so custom implementations cannot bypass it.
+#[async_trait]
+pub trait McpServer: Send + Sync {
+    /// Namespace of the server in the registry. Use 1–32 ASCII letters,
+    /// digits, hyphens or underscores.
+    fn name(&self) -> &str;
+
+    /// Deadline for connection and discovery together.
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+
+    /// Connect and discover tools. Tools keep the connection alive through
+    /// their own `Arc`, released when the last tool handle is dropped.
+    async fn connect(&self) -> Result<Vec<Arc<dyn Tool>>, CoreError>;
 }
 
-impl McpServerConfig {
+/// Reusable stdio launch parameters, since [`Command`] is not `Clone`.
+struct StdioParams {
+    program: OsString,
+    args: Vec<OsString>,
+    envs: Vec<(OsString, Option<OsString>)>,
+    current_dir: Option<PathBuf>,
+}
+
+enum StoredTransport {
+    Stdio(StdioParams),
+    StreamableHttp {
+        url: String,
+        bearer_token: Option<String>,
+    },
+}
+
+/// An MCP server reachable over the built-in stdio or Streamable HTTP
+/// transports, implemented with the `rmcp` client.
+pub struct RmcpServer {
+    name: String,
+    transport: StoredTransport,
+    lifecycle: McpLifecycle,
+    timeout: Duration,
+}
+
+impl RmcpServer {
     pub fn new(name: impl Into<String>, transport: McpTransport) -> Self {
+        let transport = match transport {
+            McpTransport::Stdio(command) => {
+                let command = command.as_std();
+                StoredTransport::Stdio(StdioParams {
+                    program: command.get_program().to_owned(),
+                    args: command.get_args().map(OsStr::to_owned).collect(),
+                    envs: command
+                        .get_envs()
+                        .map(|(key, value)| (key.to_owned(), value.map(OsStr::to_owned)))
+                        .collect(),
+                    current_dir: command.get_current_dir().map(Path::to_owned),
+                })
+            }
+            McpTransport::StreamableHttp { url, bearer_token } => {
+                StoredTransport::StreamableHttp { url, bearer_token }
+            }
+        };
         Self {
             name: name.into(),
             transport,
@@ -77,63 +131,160 @@ impl McpServerConfig {
             timeout: Duration::from_secs(30),
         }
     }
+
+    pub fn with_lifecycle(mut self, lifecycle: McpLifecycle) -> Self {
+        self.lifecycle = lifecycle;
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Build a fresh transport from the stored launch parameters, so the
+    /// server can be reconnected without reconstructing it.
+    fn build_transport(&self) -> McpTransport {
+        match &self.transport {
+            StoredTransport::Stdio(params) => {
+                let mut command = Command::new(&params.program);
+                command.args(&params.args);
+                for (key, value) in &params.envs {
+                    match value {
+                        Some(value) => {
+                            command.env(key, value);
+                        }
+                        None => {
+                            command.env_remove(key);
+                        }
+                    }
+                }
+                if let Some(current_dir) = &params.current_dir {
+                    command.current_dir(current_dir);
+                }
+                McpTransport::Stdio(command)
+            }
+            StoredTransport::StreamableHttp { url, bearer_token } => McpTransport::StreamableHttp {
+                url: url.clone(),
+                bearer_token: bearer_token.clone(),
+            },
+        }
+    }
 }
 
-impl ToolRegistry {
-    /// Discover and register tools before sharing the registry with an agent.
-    ///
-    /// Returns the registered names in sorted order. A connection, discovery or
-    /// naming failure leaves the registry intact. The tools share the connection
-    /// and release it when the last tool handle is dropped.
-    pub async fn register_mcp_server(
-        &mut self,
-        config: McpServerConfig,
-    ) -> Result<Vec<String>, CoreError> {
-        if config.name.is_empty()
-            || config.name.len() > 32
-            || !config.name.chars().all(is_name_char)
-            || config.timeout.is_zero()
-        {
-            return Err(CoreError::InvalidInput(
-                "MCP servers require a 1–32 character ASCII name (letters, digits, hyphens or underscores) and a positive timeout".into(),
-            ));
-        }
+#[async_trait]
+impl McpServer for RmcpServer {
+    fn name(&self) -> &str {
+        &self.name
+    }
 
-        let server = &config.name;
-        let (client, discovered) = timeout(
-            config.timeout,
-            connect_and_list(config.transport, config.lifecycle.client_mode()),
-        )
-        .await
-        .map_err(|_| CoreError::Tool(format!("MCP server {server}: setup timed out")))?
-        .map_err(|error| CoreError::Tool(format!("MCP server {server}: {error}")))?;
+    fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    async fn connect(&self) -> Result<Vec<Arc<dyn Tool>>, CoreError> {
+        let (client, discovered) =
+            connect_and_list(self.build_transport(), self.lifecycle.client_mode())
+                .await
+                .map_err(CoreError::Tool)?;
         let client = Arc::new(client);
-        let mut names = HashSet::with_capacity(discovered.len());
-        let mut tools = Vec::with_capacity(discovered.len());
-        for tool in discovered {
-            let name = qualified_name(server, &tool.name);
-            if !names.insert(name.clone()) || self.get(&name).is_some() {
-                return Err(CoreError::Tool(format!(
-                    "MCP server {server}: tool name {name} is already registered"
-                )));
-            }
-            tools.push(Arc::new(McpTool {
-                client: client.clone(),
-                remote_name: tool.name.into_owned(),
-                spec: ToolSpec {
-                    name,
-                    description: tool.description.unwrap_or_default().into_owned(),
-                    parameters: Value::Object((*tool.input_schema).clone()),
-                },
-                timeout: config.timeout,
-            }));
+        Ok(discovered
+            .into_iter()
+            .map(|tool| {
+                Arc::new(McpTool {
+                    client: client.clone(),
+                    remote_name: tool.name.clone().into_owned(),
+                    spec: ToolSpec {
+                        name: tool.name.into_owned(),
+                        description: tool.description.unwrap_or_default().into_owned(),
+                        parameters: Value::Object((*tool.input_schema).clone()),
+                    },
+                    timeout: self.timeout,
+                }) as Arc<dyn Tool>
+            })
+            .collect())
+    }
+}
+
+/// Connect to `server`, discover its tools and register them with
+/// `mcp__{server}__{tool}` names. Returns the registered names in sorted
+/// order. A naming, connection, discovery, timeout or collision failure
+/// leaves the registry intact.
+pub async fn connect_mcp(
+    server: &dyn McpServer,
+    registry: &mut ToolRegistry,
+) -> Result<Vec<String>, CoreError> {
+    let name = server.name();
+    if name.is_empty() || name.len() > 32 || !name.chars().all(is_name_char) {
+        return Err(CoreError::InvalidInput(
+            "MCP servers require a 1–32 character ASCII name (letters, digits, hyphens or underscores)".into(),
+        ));
+    }
+    let server_timeout = server.timeout();
+    if server_timeout.is_zero() {
+        return Err(CoreError::InvalidInput(
+            "MCP servers require a positive timeout".into(),
+        ));
+    }
+
+    let discovered = timeout(server_timeout, server.connect())
+        .await
+        .map_err(|_| CoreError::Tool(format!("MCP server {name}: setup timed out")))?
+        .map_err(|error| {
+            let message = match error {
+                CoreError::Tool(message) => message,
+                other => other.to_string(),
+            };
+            CoreError::Tool(format!("MCP server {name}: {message}"))
+        })?;
+
+    let mut names = HashSet::with_capacity(discovered.len());
+    let mut tools = Vec::with_capacity(discovered.len());
+    for tool in discovered {
+        let qualified = qualified_name(name, tool.name());
+        if !names.insert(qualified.clone()) || registry.get(&qualified).is_some() {
+            return Err(CoreError::Tool(format!(
+                "MCP server {name}: tool name {qualified} is already registered"
+            )));
         }
-        for tool in tools {
-            self.register(tool);
-        }
-        let mut names: Vec<_> = names.into_iter().collect();
-        names.sort_unstable();
-        Ok(names)
+        tools.push(Arc::new(QualifiedTool {
+            inner: tool,
+            name: qualified,
+        }) as Arc<dyn Tool>);
+    }
+    for tool in tools {
+        registry.register(tool);
+    }
+    let mut names: Vec<_> = names.into_iter().collect();
+    names.sort_unstable();
+    Ok(names)
+}
+
+/// Wraps an MCP-discovered tool so the model sees the qualified name while
+/// calls still delegate to the tool's own (original remote) execution.
+struct QualifiedTool {
+    inner: Arc<dyn Tool>,
+    name: String,
+}
+
+#[async_trait]
+impl Tool for QualifiedTool {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn spec(&self) -> ToolSpec {
+        let mut spec = self.inner.spec();
+        spec.name = self.name.clone();
+        spec
+    }
+
+    fn requires_call_description(&self) -> bool {
+        self.inner.requires_call_description()
+    }
+
+    async fn execute(&self, call: &ToolCall) -> ToolResult {
+        self.inner.execute(call).await
     }
 }
 
@@ -338,16 +489,14 @@ mod tests {
     #[tokio::test]
     async fn bearer_authentication_rejects_http_before_connecting() {
         let mut registry = ToolRegistry::new();
-        let error = registry
-            .register_mcp_server(McpServerConfig::new(
-                "remote",
-                McpTransport::StreamableHttp {
-                    url: "http://127.0.0.1:1/mcp".into(),
-                    bearer_token: Some("test-token".into()),
-                },
-            ))
-            .await
-            .unwrap_err();
+        let server = RmcpServer::new(
+            "remote",
+            McpTransport::StreamableHttp {
+                url: "http://127.0.0.1:1/mcp".into(),
+                bearer_token: Some("test-token".into()),
+            },
+        );
+        let error = connect_mcp(&server, &mut registry).await.unwrap_err();
         assert!(error
             .to_string()
             .contains("MCP bearer authentication requires HTTPS"));
@@ -425,20 +574,16 @@ mod tests {
         });
 
         let mut registry = ToolRegistry::new();
-        registry
-            .register_mcp_server(McpServerConfig {
-                lifecycle: McpLifecycle::Initialize,
-                timeout: Duration::from_secs(5),
-                ..McpServerConfig::new(
-                    "remote",
-                    McpTransport::StreamableHttp {
-                        url,
-                        bearer_token: None,
-                    },
-                )
-            })
-            .await
-            .unwrap();
+        let rmcp_server = RmcpServer::new(
+            "remote",
+            McpTransport::StreamableHttp {
+                url,
+                bearer_token: None,
+            },
+        )
+        .with_lifecycle(McpLifecycle::Initialize)
+        .with_timeout(Duration::from_secs(5));
+        connect_mcp(&rmcp_server, &mut registry).await.unwrap();
         let name = "mcp__remote__echo";
         let tool = registry.get(name).unwrap();
         for input in ["retry", "next"] {
@@ -517,19 +662,15 @@ mod tests {
         });
 
         let mut registry = ToolRegistry::new();
-        let names = registry
-            .register_mcp_server(McpServerConfig {
-                timeout: Duration::from_secs(5),
-                ..McpServerConfig::new(
-                    "remote",
-                    McpTransport::StreamableHttp {
-                        url,
-                        bearer_token: None,
-                    },
-                )
-            })
-            .await
-            .unwrap();
+        let rmcp_server = RmcpServer::new(
+            "remote",
+            McpTransport::StreamableHttp {
+                url,
+                bearer_token: None,
+            },
+        )
+        .with_timeout(Duration::from_secs(5));
+        let names = connect_mcp(&rmcp_server, &mut registry).await.unwrap();
         assert_eq!(names, ["mcp__remote__fail", "mcp__remote__math_echo"]);
         let spec = &registry.specs()[1];
         assert_eq!(spec.description, "Echo an input");
@@ -616,7 +757,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn stdio_server() -> McpServerConfig {
+    fn stdio_server() -> RmcpServer {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", r#"
             while IFS= read -r request; do
@@ -638,10 +779,7 @@ mod tests {
                 esac
             done
         "#]);
-        McpServerConfig {
-            timeout: Duration::from_secs(5),
-            ..McpServerConfig::new("local", McpTransport::Stdio(command))
-        }
+        RmcpServer::new("local", McpTransport::Stdio(command)).with_timeout(Duration::from_secs(5))
     }
 
     #[cfg(unix)]
@@ -649,7 +787,7 @@ mod tests {
     async fn stdio_uses_the_same_registry_and_rejects_collisions_atomically() {
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(EchoTool));
-        let names = registry.register_mcp_server(stdio_server()).await.unwrap();
+        let names = connect_mcp(&stdio_server(), &mut registry).await.unwrap();
         assert_eq!(names, ["mcp__local__a", "mcp__local__z"]);
         let tool = registry.get("mcp__local__z").unwrap();
         let call = ToolCall::new("stdio".into(), "mcp__local__z", json!({}));
@@ -657,7 +795,7 @@ mod tests {
         // Force a collision on the second discovered tool in another registry.
         let mut other = ToolRegistry::new();
         other.register(tool.clone());
-        let error = other.register_mcp_server(stdio_server()).await.unwrap_err();
+        let error = connect_mcp(&stdio_server(), &mut other).await.unwrap_err();
         assert!(error.to_string().contains("mcp__local__z"));
         assert!(other.get("mcp__local__a").is_none());
         assert!(Arc::ptr_eq(&other.get("mcp__local__z").unwrap(), &tool));
@@ -673,13 +811,133 @@ mod tests {
     async fn stalled_initialization_times_out_without_registering_tools() {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "while IFS= read -r line; do :; done"]);
-        let config = McpServerConfig {
-            timeout: Duration::from_millis(100),
-            ..McpServerConfig::new("stalled", McpTransport::Stdio(command))
-        };
+        let server = RmcpServer::new("stalled", McpTransport::Stdio(command))
+            .with_timeout(Duration::from_millis(100));
         let mut registry = ToolRegistry::new();
-        let error = registry.register_mcp_server(config).await.unwrap_err();
+        let error = connect_mcp(&server, &mut registry).await.unwrap_err();
         assert!(error.to_string().contains("setup timed out"));
+        assert!(registry.specs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn custom_mcp_server_tools_are_qualified_by_the_framework() {
+        struct CustomServer;
+
+        #[async_trait]
+        impl McpServer for CustomServer {
+            fn name(&self) -> &str {
+                "docs"
+            }
+
+            async fn connect(&self) -> Result<Vec<Arc<dyn Tool>>, CoreError> {
+                Ok(vec![Arc::new(EchoTool)])
+            }
+        }
+
+        let mut registry = ToolRegistry::new();
+        let names = connect_mcp(&CustomServer, &mut registry).await.unwrap();
+        assert_eq!(names, ["mcp__docs__echo"]);
+        assert!(registry.get("echo").is_none());
+        let tool = registry.get("mcp__docs__echo").unwrap();
+        let call = ToolCall::new("call".into(), "mcp__docs__echo", json!({"input": "hi"}));
+        let result = tool.execute(&call).await;
+        assert_eq!(result.output, "hi");
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_server_names_and_timeouts_without_connecting() {
+        struct NeverConnects {
+            name: &'static str,
+            timeout: Duration,
+        }
+
+        #[async_trait]
+        impl McpServer for NeverConnects {
+            fn name(&self) -> &str {
+                self.name
+            }
+            fn timeout(&self) -> Duration {
+                self.timeout
+            }
+            async fn connect(&self) -> Result<Vec<Arc<dyn Tool>>, CoreError> {
+                panic!("must not connect")
+            }
+        }
+
+        let mut registry = ToolRegistry::new();
+        let error = connect_mcp(
+            &NeverConnects {
+                name: "my server",
+                timeout: Duration::from_secs(5),
+            },
+            &mut registry,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("ASCII name"));
+
+        let error = connect_mcp(
+            &NeverConnects {
+                name: "docs",
+                timeout: Duration::ZERO,
+            },
+            &mut registry,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("positive timeout"));
+    }
+
+    #[tokio::test]
+    async fn truncated_qualified_names_collide_and_fail_atomically() {
+        struct CollidingServer {
+            name: String,
+        }
+
+        #[async_trait]
+        impl McpServer for CollidingServer {
+            fn name(&self) -> &str {
+                &self.name
+            }
+
+            async fn connect(&self) -> Result<Vec<Arc<dyn Tool>>, CoreError> {
+                struct NamedTool(String);
+
+                #[async_trait]
+                impl Tool for NamedTool {
+                    fn name(&self) -> &str {
+                        &self.0
+                    }
+                    fn spec(&self) -> ToolSpec {
+                        ToolSpec {
+                            name: self.0.clone(),
+                            description: String::new(),
+                            parameters: json!({"type": "object"}),
+                        }
+                    }
+                    async fn execute(&self, call: &ToolCall) -> ToolResult {
+                        ToolResult::completed(call, "")
+                    }
+                }
+
+                // Both names share a 64-character-truncated qualified prefix.
+                Ok(vec![
+                    Arc::new(NamedTool("t".repeat(128))),
+                    Arc::new(NamedTool(format!("{}x", "t".repeat(128)))),
+                ])
+            }
+        }
+
+        let mut registry = ToolRegistry::new();
+        let error = connect_mcp(
+            &CollidingServer {
+                name: "m".repeat(32),
+            },
+            &mut registry,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("already registered"));
         assert!(registry.specs().is_empty());
     }
 

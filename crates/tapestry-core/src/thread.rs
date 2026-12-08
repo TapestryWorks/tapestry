@@ -17,6 +17,7 @@ use crate::model::Llm;
 use crate::projection::ConversationProjection;
 use crate::recorder::Recorder;
 use crate::session;
+use crate::skills::Skills;
 use crate::store::port::{EventStore, EventSubscription, SessionLease};
 use crate::store::{InMemoryEventStore, NamespacedEventStore};
 use crate::telemetry::TraceReporter;
@@ -132,6 +133,7 @@ pub struct ThreadBuilder {
     trace_reporter: Option<TraceReporter>,
     history_recall: bool,
     namespace: Option<String>,
+    skills: Option<Arc<Skills>>,
 }
 
 impl ThreadBuilder {
@@ -204,6 +206,14 @@ impl ThreadBuilder {
         self
     }
 
+    /// Share `skills` with the agent loop: registers its `load_skill` tool
+    /// (if non-empty) and makes its catalog visible to `reasoning`. Applies to
+    /// a custom `agent_loop` too, if one is supplied.
+    pub fn with_skills(mut self, skills: Skills) -> Self {
+        self.skills = Some(Arc::new(skills));
+        self
+    }
+
     pub fn agent_loop(mut self, agent_loop: AgentLoop) -> Self {
         self.agent_loop = Some(agent_loop);
         self
@@ -263,6 +273,10 @@ impl ThreadBuilder {
             Some(reporter) => agent_loop.with_trace_reporter(reporter),
             None => agent_loop,
         };
+        let agent_loop = match self.skills {
+            Some(skills) => agent_loop.with_skills(skills),
+            None => agent_loop,
+        };
         let worker = tokio::spawn(run_thread_loop(submission_rx, recorder, agent_loop));
 
         let thread = TapestryThread {
@@ -292,6 +306,7 @@ impl TapestryThread {
             trace_reporter: None,
             history_recall: false,
             namespace: None,
+            skills: None,
         }
     }
 
@@ -456,6 +471,7 @@ mod tests {
     use crate::formatter::{Formatter, OpenAiFormatter};
     use crate::middleware::{HookCtx, Middleware, ToolDecision};
     use crate::model::MockLlm;
+    use crate::skills::{Skill, Skills, LOAD_SKILL_TOOL_NAME};
     use crate::store::testing::FlakyStore;
     use crate::store::NewEvent;
     use crate::tool::{EchoTool, ToolRegistry};
@@ -662,6 +678,43 @@ mod tests {
             turn_events.last().unwrap().msg,
             EventMsg::TurnComplete(_)
         ));
+    }
+
+    struct DemoSkill;
+
+    impl Skill for DemoSkill {
+        fn name(&self) -> &str {
+            "demo"
+        }
+        fn description(&self) -> &str {
+            "A demo skill"
+        }
+        fn content(&self) -> String {
+            "Demo instructions".into()
+        }
+    }
+
+    #[tokio::test]
+    async fn thread_builder_wires_skill_catalog_and_load_skill_tool_into_requests() {
+        let model = Arc::new(RecordingModel::default());
+        let skills = Skills::new([Arc::new(DemoSkill) as Arc<dyn Skill>]).unwrap();
+        let (_thread, handle) = TapestryThread::builder(model.clone(), test_tools())
+            .with_skills(skills)
+            .spawn();
+        let mut c = Client::new(handle).await;
+        c.configure().await;
+        c.turn("hello", None).await;
+
+        let requests = model.requests.lock().unwrap();
+        let request = requests.last().unwrap();
+        assert!(request
+            .tools
+            .iter()
+            .any(|spec| spec.name == LOAD_SKILL_TOOL_NAME));
+        assert!(request
+            .system_prompt
+            .as_deref()
+            .is_some_and(|prompt| prompt.contains("demo")));
     }
 
     #[tokio::test]

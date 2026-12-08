@@ -152,6 +152,8 @@ On restart, reopen the same file and call `resume(thread_id).await?` in place of
 | prompt rendering | `tapestry-core::formatter::utils` | `render_user`, `render_environment_context`, `render_system_reminder` |
 | config / session settings | `tapestry-core::config` + `ThreadSettings` | Sparse overrides |
 | tool execution | `tapestry-core::tool`, `tapestry-core::builtin_tools`, `tapestry-protocol::tool` | `Tool` trait, `ToolRegistry`; `ToolSpec`, `ToolCall`, `ToolResult` (protocol) |
+| agent skills | `tapestry-core::skills` | `Skill` trait, `FileSkill`, `Skills` collection, `load_skill` tool |
+| MCP tool servers | `tapestry-core::mcp` | `McpServer` trait, `RmcpServer`, `connect_mcp` |
 
 `formatter::Formatter` provides default event-stream folding (`events_to_items`) into `ConversationItem`s via `ConversationProjection`, then default conversion into `genai::chat::ChatMessage`s; `format` invokes the two stages in order. Implementors can override either stage. The default message view maps every projected item in order, with no position-based reminder filtering. Unfinished tool calls are repaired when a turn ends; the synthetic results are appended to the items, ahead of the pending reminders. `OpenAiFormatter` uses these defaults. Shared text rendering helpers live in `formatter::utils`; `formatter::prompt` remains a compatibility re-export. `ModelRequest.events` is an ordered snapshot of the model window read from the event store after `ModelRequestStarted` and every reminder queued for this request have been appended. `GenaiModelClient` owns an `Arc<dyn Formatter>` and uses it for both streaming and non-streaming requests; OpenAI Chat and Responses models expose `with_formatter` and default to `OpenAiFormatter`. The public `model_request_to_chat_request` helper uses that default strategy. `model::chat_model` and `model::response_model` each group a concrete OpenAI client that implements `Llm`; `model::chat_model` also holds `MockLlm`. `OpenAiChatModel` pins Chat Completions; `OpenAiResponseModel` pins the Responses API and sends the local event snapshot on each request. Both share the normalized protocol types and `ModelStream`. `AgentLoop` uses `Llm`.
 
@@ -417,6 +419,51 @@ Unix opens use `O_NONBLOCK` to prevent FIFO replacement races from blocking.
 Shell captures bounded stdout/stderr and
 applies a timeout, with direct-child kill-on-drop. Descendant process isolation
 is not provided.
+
+### Skill abstraction
+
+`tapestry-core::skills` defines `trait Skill` (`name`, `description`, `content`,
+all synchronous) as the extension point for agent instructions loaded on
+demand. `FileSkill::read(directory)` is the built-in file-backed implementation:
+it loads `SKILL.md` from a directory, enforcing UTF-8 without a BOM, LF line
+endings, a 1 MiB size limit, YAML frontmatter with `name`/`description`, and
+that the frontmatter name matches the directory name under NFKC
+normalization. The `Skills` collection is the single validation and lookup
+point shared by both file-backed and in-memory skills: `Skills::new` trims and
+NFKC-normalizes each name, validates name format (1-64 lowercase
+alphanumeric-or-hyphen characters, no leading/trailing/double hyphens) and
+description length (1-1024 non-blank characters), rejects duplicate normalized
+names, and fails atomically so no partial registration is possible.
+`Skills::catalog()` renders a system-prompt listing of name and description
+pairs (`None` when empty); `Skills::load_skill_tool()` returns the `load_skill`
+tool that resolves a skill by name to its full `content()` (`None` when
+empty). `AgentDeps` owns `skills: Arc<Skills>`; `reasoning_with_hooks` appends
+the catalog to the system prompt only when `allow_tools` is true for that
+request. `AgentLoop::with_skills` registers `load_skill` into that loop's own
+tool registry and sets its `AgentDeps.skills`; `ThreadBuilder::with_skills`
+stores the collection and applies this wiring in `start()`, after resolving
+either the default or a caller-supplied custom `AgentLoop`, so custom loops
+receive the same catalog/tool wiring as the default one.
+
+### MCP abstraction
+
+`tapestry-core::mcp` defines `trait McpServer` (`name()`, `timeout()` with a
+30s default, async `connect(&self) -> Result<Vec<Arc<dyn Tool>>, CoreError>`
+returning tools under their original, unqualified remote names). `RmcpServer`
+is the built-in implementation backed by the `rmcp` client over stdio or
+streamable HTTP; for stdio it decomposes the launch `Command` into reusable
+parameters at construction time (via `tokio::process::Command::as_std()`
+getters) and rebuilds a fresh `Command` on every `connect()` call, so the
+server can be reconnected. The framework function `connect_mcp(server,
+registry)` is the only place that applies `mcp__{server}__{tool}` qualified
+naming (via an internal `QualifiedTool` wrapper that delegates `execute()` and
+`requires_call_description()` to the inner tool), so custom `McpServer`
+implementations cannot bypass naming or collision rules. It validates the
+server name and timeout before connecting, wraps `server.connect()` with the
+configured timeout, and detects name collisions atomically: if any qualified
+name collides with an already-registered tool, none of the server's tools are
+registered. Tool-call events and history always carry the qualified name, even
+though the server returns the unqualified remote name.
 
 ### Model history compaction
 

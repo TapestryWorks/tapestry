@@ -39,7 +39,7 @@ pub use formatter::prompt::{
 };
 pub use formatter::Formatter;
 pub use formatter::OpenAiFormatter;
-pub use mcp::{McpLifecycle, McpServerConfig, McpTransport};
+pub use mcp::{connect_mcp, McpLifecycle, McpServer, McpTransport, RmcpServer};
 pub use middleware::{HookCtx, Middleware, ToolDecision};
 pub use model::{Llm, MockLlm, ModelStream, ModelStreamSource};
 pub use personal_memory::EXTRACT_PERSONAL_MEMORY_TOOL_NAME;
@@ -56,7 +56,7 @@ pub use model::genai::{
 pub use model::{OpenAiChatModel, OpenAiResponseModel};
 pub use recall::RECALL_HISTORY_TOOL_NAME;
 pub use recorder::Recorder;
-pub use skills::LOAD_SKILL_TOOL_NAME;
+pub use skills::{FileSkill, Skill, Skills, LOAD_SKILL_TOOL_NAME};
 pub use store::{
     EventStore, EventSubscription, InMemoryEventStore, NamespacedEventStore, NewEvent,
     SessionLease, SqliteEventStore, SubscriptionSource,

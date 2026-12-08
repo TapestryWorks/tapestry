@@ -12,6 +12,7 @@ use crate::middleware::Middleware;
 use crate::model::Llm;
 use crate::recall::RecallHistoryTool;
 use crate::recorder::Recorder;
+use crate::skills::Skills;
 use crate::telemetry::TraceReporter;
 use crate::tool::ToolRegistry;
 
@@ -66,6 +67,16 @@ impl AgentLoop {
         middlewares: impl IntoIterator<Item = Arc<dyn Middleware>>,
     ) -> Self {
         self.deps = self.deps.with_middlewares(middlewares);
+        self
+    }
+
+    /// Share `skills` with every turn's [`AgentDeps`] and, if non-empty,
+    /// register its `load_skill` tool. Replaces a tool of the same name.
+    pub fn with_skills(mut self, skills: Arc<Skills>) -> Self {
+        if let Some(tool) = skills.load_skill_tool() {
+            self.deps.register_tool(tool);
+        }
+        self.deps.set_skills(skills);
         self
     }
 
@@ -171,6 +182,7 @@ mod tests {
     use crate::middleware::{HookCtx, ToolDecision};
     use crate::model::{MockLlm, ModelStream};
     use crate::projection::ConversationProjection;
+    use crate::skills::{Skill, Skills, LOAD_SKILL_TOOL_NAME};
     use crate::store::testing::FlakyStore;
     use crate::store::{EventStore, InMemoryEventStore};
     use crate::tool::{EchoTool, Tool};
@@ -1247,6 +1259,73 @@ mod tests {
             &history[5],
             ConversationItem::Assistant { content: Some(c), .. } if c == "summary"
         ));
+    }
+
+    struct DemoSkill;
+
+    impl Skill for DemoSkill {
+        fn name(&self) -> &str {
+            "demo"
+        }
+        fn description(&self) -> &str {
+            "A demo skill"
+        }
+        fn content(&self) -> String {
+            "Demo instructions".into()
+        }
+    }
+
+    #[tokio::test]
+    async fn skill_catalog_and_load_skill_tool_are_present_only_when_tools_are_allowed() {
+        let skills = Arc::new(Skills::new([Arc::new(DemoSkill) as Arc<dyn Skill>]).unwrap());
+        let model = ScriptedModel::new(vec![
+            resp(None, vec![tc("echo", serde_json::json!({"input": "x"}))]),
+            resp(Some("summary"), vec![]),
+        ]);
+        let config = ThreadConfig {
+            max_tool_iterations: 1,
+            ..Default::default()
+        };
+        let mut h = Harness::without_time(model.clone(), &config);
+        h.agent = h.agent.with_skills(skills);
+        let (result, _events, _sid) = h.turn("go").await;
+        result.unwrap();
+
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0]
+            .tools
+            .iter()
+            .any(|spec| spec.name == LOAD_SKILL_TOOL_NAME));
+        assert!(requests[0]
+            .system_prompt
+            .as_deref()
+            .is_some_and(|prompt| prompt.contains("demo")));
+        // The forced tool-free request allows no tools and no catalog.
+        assert!(requests[1].tools.is_empty());
+        assert!(!requests[1]
+            .system_prompt
+            .as_deref()
+            .unwrap_or_default()
+            .contains("demo"));
+    }
+
+    #[tokio::test]
+    async fn no_skills_means_no_load_skill_tool_or_catalog() {
+        let model = ScriptedModel::new(vec![resp(Some("hi"), vec![])]);
+        let config = ThreadConfig::default();
+        let (_result, _events, _h) = run(model.clone(), "go", &config).await;
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0]
+            .tools
+            .iter()
+            .any(|spec| spec.name == LOAD_SKILL_TOOL_NAME));
+        assert!(!requests[0]
+            .system_prompt
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Available skills"));
     }
 
     #[tokio::test]

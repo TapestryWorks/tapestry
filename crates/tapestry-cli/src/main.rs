@@ -188,7 +188,9 @@ async fn run_session(
 ) -> Result<()> {
     let client = OpenAiChatModel::from_config(&provider).context("initialize chat model")?;
     let tools = agent_config.tools(cwd).context("register agent tools")?;
-    let mut builder = TapestryThread::builder(Arc::new(client), Arc::new(tools));
+    let skills = agent_config.skills().context("load agent skills")?;
+    let mut builder =
+        TapestryThread::builder(Arc::new(client), Arc::new(tools)).with_skills(skills);
     if let Some(reporter) = &reporter {
         builder = builder.trace_reporter(reporter.clone());
     }

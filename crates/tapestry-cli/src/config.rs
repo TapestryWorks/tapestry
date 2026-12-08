@@ -4,7 +4,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize};
-use tapestry_core::{BuiltinToolsConfig, GenaiProviderConfig, ToolRegistry, LOAD_SKILL_TOOL_NAME};
+use std::sync::Arc;
+use tapestry_core::{
+    BuiltinToolsConfig, FileSkill, GenaiProviderConfig, Skill, Skills, ToolRegistry,
+    LOAD_SKILL_TOOL_NAME,
+};
 use url::Url;
 
 #[derive(Deserialize)]
@@ -43,10 +47,30 @@ impl AgentConfig {
             shell: allows("shell"),
         }
         .register(&mut registry);
-        if allows(LOAD_SKILL_TOOL_NAME) {
-            registry.register_skills(&self.skills)?;
-        }
         Ok(registry)
+    }
+
+    /// Loads the configured skills, respecting the agent's `allow_tools` list.
+    /// Returns an empty collection when `load_skill` is not allowed or no
+    /// skill directories are configured.
+    pub(crate) fn skills(&self) -> Result<Skills> {
+        let allows_load_skill = self
+            .allow_tools
+            .iter()
+            .any(|tool| tool == LOAD_SKILL_TOOL_NAME);
+        if !allows_load_skill || self.skills.is_empty() {
+            return Ok(Skills::default());
+        }
+        let skills = self
+            .skills
+            .iter()
+            .map(|directory| {
+                FileSkill::read(directory)
+                    .map(|skill| Arc::new(skill) as Arc<dyn Skill>)
+                    .with_context(|| format!("load skill from {}", directory.display()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Skills::new(skills).context("register configured skills")
     }
 }
 
@@ -236,8 +260,8 @@ mod tests {
             )
             .unwrap();
             let agent = load_agent(cwd.path(), None, "reviewer").unwrap();
-            let tools = agent.tools(cwd.path()).unwrap();
-            assert_eq!(tools.get(LOAD_SKILL_TOOL_NAME).is_some(), enabled);
+            let skills = agent.skills().unwrap();
+            assert_eq!(!skills.is_empty(), enabled);
         }
     }
 

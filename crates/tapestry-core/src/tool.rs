@@ -5,8 +5,6 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tapestry_protocol::{ToolCall, ToolResult, ToolSpec};
 
-use crate::skills::LOAD_SKILL_TOOL_NAME;
-
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
@@ -28,7 +26,6 @@ pub trait Tool: Send + Sync {
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
-    pub(crate) skill_catalog: Option<String>,
 }
 
 impl ToolRegistry {
@@ -37,11 +34,7 @@ impl ToolRegistry {
     }
 
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
-        let name = tool.name().to_owned();
-        if name == LOAD_SKILL_TOOL_NAME {
-            self.skill_catalog = None;
-        }
-        self.tools.insert(name, tool);
+        self.tools.insert(tool.name().to_owned(), tool);
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
@@ -186,23 +179,6 @@ mod tests {
         registry.register(Arc::new(EchoTool));
         assert!(registry.get("echo").is_some());
         assert!(registry.get("missing").is_none());
-    }
-
-    #[test]
-    fn replacing_load_skill_clears_its_catalog() {
-        let root = tempfile::tempdir().unwrap();
-        let skill = root.path().join("review");
-        std::fs::create_dir(&skill).unwrap();
-        std::fs::write(
-            skill.join("SKILL.md"),
-            "---\nname: review\ndescription: Review code\n---\nCheck the diff.",
-        )
-        .unwrap();
-        let mut registry = ToolRegistry::new();
-        registry.register_skills([skill]).unwrap();
-        assert!(registry.skill_catalog.is_some());
-        registry.register(Arc::new(NamedTool(LOAD_SKILL_TOOL_NAME)));
-        assert!(registry.skill_catalog.is_none());
     }
 
     #[test]

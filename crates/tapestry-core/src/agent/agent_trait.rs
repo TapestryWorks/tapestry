@@ -16,6 +16,7 @@ use crate::middleware::{AuxiliaryModelCall, HookCtx, Middleware, ToolDecision};
 use crate::model::Llm;
 use crate::recorder::Recorder;
 use crate::reminder::ReminderQueue;
+use crate::skills::Skills;
 use crate::tool::ToolRegistry;
 
 /// What the turn driver should do next.
@@ -52,6 +53,7 @@ pub struct AgentDeps {
     model: Arc<dyn Llm>,
     tools: Arc<ToolRegistry>,
     middlewares: Vec<Arc<dyn Middleware>>,
+    skills: Arc<Skills>,
 }
 
 impl AgentDeps {
@@ -60,6 +62,7 @@ impl AgentDeps {
             model,
             tools,
             middlewares: Vec::new(),
+            skills: Arc::new(Skills::default()),
         }
     }
 
@@ -90,6 +93,14 @@ impl AgentDeps {
 
     pub fn tools(&self) -> &Arc<ToolRegistry> {
         &self.tools
+    }
+
+    pub fn skills(&self) -> &Arc<Skills> {
+        &self.skills
+    }
+
+    pub(crate) fn set_skills(&mut self, skills: Arc<Skills>) {
+        self.skills = skills;
     }
 
     pub fn middlewares(&self) -> &[Arc<dyn Middleware>] {
@@ -463,12 +474,14 @@ pub trait Agent: Send + Sync {
         events.extend(ctx.flush_reminders().await?);
         let tools = allow_tools.then(|| self.tools());
         let mut system_prompt = ctx.config.effective_system_prompt();
-        if let Some(catalog) = tools.and_then(|tools| tools.skill_catalog.as_deref()) {
-            let prompt = system_prompt.get_or_insert_with(String::new);
-            if !prompt.is_empty() {
-                prompt.push_str("\n\n");
+        if allow_tools {
+            if let Some(catalog) = self.deps().skills().catalog() {
+                let prompt = system_prompt.get_or_insert_with(String::new);
+                if !prompt.is_empty() {
+                    prompt.push_str("\n\n");
+                }
+                prompt.push_str(&catalog);
             }
-            prompt.push_str(catalog);
         }
         let request = ModelRequest {
             system_prompt,

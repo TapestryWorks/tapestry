@@ -1,4 +1,6 @@
-//! Agent Skills loaded from explicitly configured local directories.
+//! Agent Skills: a `Skill` extension point plus the collection that validates
+//! names and descriptions, builds the model-facing catalog and the
+//! `load_skill` tool.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -7,30 +9,53 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tapestry_protocol::{ToolCall, ToolResult, ToolSpec};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::{CoreError, Tool, ToolRegistry};
+use crate::{CoreError, Tool};
 
 pub const LOAD_SKILL_TOOL_NAME: &str = "load_skill";
 const MAX_SKILL_FILE_BYTES: usize = 1024 * 1024;
 
-#[derive(Deserialize, Serialize)]
+/// A unit of instructions the model can load by name before using it.
+///
+/// Synchronous and snapshot-based: implementations capture their content at
+/// construction time. [`FileSkill`] reads from a local `SKILL.md`; callers can
+/// also implement this trait directly for in-memory skills.
+pub trait Skill: Send + Sync {
+    fn name(&self) -> &str;
+    fn description(&self) -> &str;
+    /// The text returned by `load_skill` when this skill is requested.
+    fn content(&self) -> String;
+}
+
+#[derive(Deserialize)]
 struct SkillMetadata {
     name: String,
     description: String,
 }
 
-struct Skill {
-    metadata: SkillMetadata,
+/// A skill backed by a local directory's `SKILL.md`.
+#[derive(Debug)]
+pub struct FileSkill {
+    name: String,
+    description: String,
     directory: PathBuf,
     instructions: String,
 }
 
-impl Skill {
-    fn read(directory: &Path) -> Result<Self, CoreError> {
+impl FileSkill {
+    /// Read and snapshot `SKILL.md` in `directory`.
+    ///
+    /// The file must be a regular UTF-8 file of at most 1 MiB, with YAML
+    /// frontmatter (a leading BOM and CRLF line endings are tolerated). The
+    /// frontmatter name, after trimming and NFKC normalization, must match the
+    /// directory name under NFKC. Name format and description length are
+    /// validated later by [`Skills`], not here.
+    pub fn read(directory: impl AsRef<Path>) -> Result<Self, CoreError> {
+        let directory = directory.as_ref();
         let directory = std::path::absolute(directory).map_err(|error| {
             CoreError::InvalidInput(format!("{}: {error}", directory.display()))
         })?;
@@ -77,37 +102,70 @@ impl Skill {
             .map_err(|error| invalid(&format!("invalid skill frontmatter: {error}")))?;
 
         metadata.name = normalize_skill_name(&metadata.name);
-        let name = &metadata.name;
-        if name.is_empty()
-            || name.chars().count() > 64
-            || *name != name.to_lowercase()
-            || name.starts_with('-')
-            || name.ends_with('-')
-            || name.contains("--")
-            || !name
-                .chars()
-                .all(|character| character.is_alphanumeric() || character == '-')
-        {
-            return Err(invalid("invalid skill name"));
-        }
         let directory_name = directory.file_name().and_then(|name| name.to_str());
-        if !directory_name.is_some_and(|directory_name| directory_name.nfkc().eq(name.chars())) {
+        if !directory_name
+            .is_some_and(|directory_name| directory_name.nfkc().eq(metadata.name.chars()))
+        {
             return Err(invalid("skill name must match the directory name"));
-        }
-        if metadata.description.trim().is_empty() || metadata.description.chars().count() > 1024 {
-            return Err(invalid("skill description must contain 1–1024 characters"));
         }
 
         Ok(Self {
-            metadata,
+            name: metadata.name,
+            description: metadata.description,
             directory,
             instructions: instructions.to_owned(),
         })
     }
 }
 
+impl Skill for FileSkill {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn description(&self) -> &str {
+        &self.description
+    }
+
+    fn content(&self) -> String {
+        format!(
+            "Skill directory: {}\n\n{}",
+            self.directory.display(),
+            self.instructions
+        )
+    }
+}
+
 fn normalize_skill_name(name: &str) -> String {
     name.trim().nfkc().collect()
+}
+
+fn validate_skill_name(name: &str) -> Result<(), CoreError> {
+    let valid = !name.is_empty()
+        && name.chars().count() <= 64
+        && name.chars().eq(name.to_lowercase().chars())
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+        && name
+            .chars()
+            .all(|character| character.is_alphanumeric() || character == '-');
+    if valid {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidInput(format!(
+            "invalid skill name `{name}`"
+        )))
+    }
+}
+
+fn validate_skill_description(description: &str) -> Result<(), CoreError> {
+    if description.trim().is_empty() || description.chars().count() > 1024 {
+        return Err(CoreError::InvalidInput(
+            "skill description must contain 1–1024 characters".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn split_frontmatter(source: &str) -> Option<(&str, &str)> {
@@ -125,51 +183,75 @@ fn split_frontmatter(source: &str) -> Option<(&str, &str)> {
     None
 }
 
-struct LoadSkillTool {
-    skills: BTreeMap<String, Skill>,
+/// Validated collection of skills shared by one agent.
+///
+/// Names and descriptions are validated uniformly for every skill source,
+/// whether read from a directory or supplied in memory. Registration is
+/// atomic: any invalid or duplicate skill fails the whole collection.
+#[derive(Default)]
+pub struct Skills {
+    skills: BTreeMap<String, Arc<dyn Skill>>,
 }
 
-impl ToolRegistry {
-    /// Read and validate `SKILL.md` in each supplied directory, then register
-    /// `load_skill` as a single tool. An empty list registers nothing.
-    ///
-    /// The catalog and Markdown instructions are snapshotted at registration.
-    /// Tool-enabled model requests see the catalog in the system prompt.
-    /// Calling the tool by name returns the instructions. All directories must
-    /// validate before the registry changes. Each `SKILL.md` may be up to 1 MiB.
-    pub fn register_skills(
-        &mut self,
-        directories: impl IntoIterator<Item = impl AsRef<Path>>,
-    ) -> Result<(), CoreError> {
-        let mut directories = directories.into_iter().peekable();
-        if directories.peek().is_none() {
-            return Ok(());
-        }
-        if self.get(LOAD_SKILL_TOOL_NAME).is_some() {
-            return Err(CoreError::Tool(format!(
-                "tool `{LOAD_SKILL_TOOL_NAME}` is already registered"
-            )));
-        }
+impl std::fmt::Debug for Skills {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Skills")
+            .field("names", &self.skills.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
 
-        let mut skills = BTreeMap::new();
-        for directory in directories {
-            let skill = Skill::read(directory.as_ref())?;
-            let name = skill.metadata.name.clone();
-            if skills.insert(name.clone(), skill).is_some() {
+impl Skills {
+    pub fn new(skills: impl IntoIterator<Item = Arc<dyn Skill>>) -> Result<Self, CoreError> {
+        let mut validated = BTreeMap::new();
+        for skill in skills {
+            let name = normalize_skill_name(skill.name());
+            validate_skill_name(&name)?;
+            validate_skill_description(skill.description())?;
+            if validated.insert(name.clone(), skill).is_some() {
                 return Err(CoreError::InvalidInput(format!(
                     "duplicate skill name `{name}`"
                 )));
             }
         }
-        let metadata: Vec<_> = skills.values().map(|skill| &skill.metadata).collect();
-        let catalog = format!(
+        Ok(Self { skills: validated })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.skills.is_empty()
+    }
+
+    /// `load_skill`, ready to register in a [`ToolRegistry`](crate::ToolRegistry).
+    /// `None` when the collection is empty.
+    pub fn load_skill_tool(&self) -> Option<Arc<dyn Tool>> {
+        if self.skills.is_empty() {
+            return None;
+        }
+        Some(Arc::new(LoadSkillTool {
+            skills: self.skills.clone(),
+        }))
+    }
+
+    /// System-prompt text listing each skill's name and description.
+    /// `None` when the collection is empty.
+    pub fn catalog(&self) -> Option<String> {
+        if self.skills.is_empty() {
+            return None;
+        }
+        let metadata: Vec<_> = self
+            .skills
+            .iter()
+            .map(|(name, skill)| json!({"name": name, "description": skill.description()}))
+            .collect();
+        Some(format!(
             "Available skills (name and description). Call load_skill by name before using an applicable skill.\n{}",
             json!(metadata)
-        );
-        self.register(Arc::new(LoadSkillTool { skills }));
-        self.skill_catalog = Some(catalog);
-        Ok(())
+        ))
     }
+}
+
+struct LoadSkillTool {
+    skills: BTreeMap<String, Arc<dyn Skill>>,
 }
 
 #[async_trait]
@@ -200,15 +282,7 @@ impl Tool for LoadSkillTool {
         let Some(skill) = self.skills.get(&normalize_skill_name(name)) else {
             return ToolResult::failed(call, "unknown skill name");
         };
-
-        ToolResult::completed(
-            call,
-            format!(
-                "Skill directory: {}\n\n{}",
-                skill.directory.display(),
-                skill.instructions
-            ),
-        )
+        ToolResult::completed(call, skill.content())
     }
 }
 
@@ -226,6 +300,63 @@ mod tests {
         directory
     }
 
+    struct MemorySkill {
+        name: String,
+        description: String,
+        content: String,
+    }
+
+    impl Skill for MemorySkill {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn description(&self) -> &str {
+            &self.description
+        }
+        fn content(&self) -> String {
+            self.content.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_and_file_skills_behave_identically() {
+        let root = TempDir::new().unwrap();
+        let directory = write_skill(
+            root.path(),
+            "code-review",
+            "---\nname: code-review\ndescription: Review code changes\n---\nCheck the edge cases.",
+        );
+        let file_skill: Arc<dyn Skill> = Arc::new(FileSkill::read(&directory).unwrap());
+        let memory_skill: Arc<dyn Skill> = Arc::new(MemorySkill {
+            name: "summarize".into(),
+            description: "Review code changes".into(),
+            content: format!(
+                "Skill directory: {}\n\nCheck the edge cases.",
+                directory.display()
+            ),
+        });
+
+        let skills = Skills::new([file_skill, memory_skill]).unwrap();
+        let catalog = skills.catalog().unwrap();
+        assert!(catalog.contains("code-review"));
+        assert!(catalog.contains("summarize"));
+        assert!(!catalog.contains("Check the edge cases."));
+
+        let tool = skills.load_skill_tool().unwrap();
+        let call = |name: &str| {
+            ToolCall::new(
+                ToolCallId::generate(),
+                LOAD_SKILL_TOOL_NAME,
+                json!({"name": name}),
+            )
+        };
+        let file_result = tool.execute(&call("code-review")).await;
+        let memory_result = tool.execute(&call("summarize")).await;
+        assert_eq!(file_result.status, ToolCallStatus::Completed);
+        assert_eq!(memory_result.status, ToolCallStatus::Completed);
+        assert_eq!(file_result.output, memory_result.output);
+    }
+
     #[tokio::test]
     async fn advertises_metadata_and_returns_only_the_requested_instructions() {
         let root = TempDir::new().unwrap();
@@ -239,20 +370,21 @@ mod tests {
             "summarize",
             "---\nname: summarize\ndescription: Summarize documents\n---\nWrite a short summary.",
         );
-        let mut registry = ToolRegistry::new();
-        registry.register_skills([summary, review.clone()]).unwrap();
+        let skills: Vec<Arc<dyn Skill>> = vec![
+            Arc::new(FileSkill::read(&summary).unwrap()),
+            Arc::new(FileSkill::read(&review).unwrap()),
+        ];
+        let skills = Skills::new(skills).unwrap();
 
-        let specs = registry.specs();
-        assert_eq!(specs.len(), 1);
-        let catalog = registry.skill_catalog.as_deref().unwrap();
+        let catalog = skills.catalog().unwrap();
         assert!(catalog.contains("Review code changes"));
         assert!(!catalog.contains("Check the edge cases."));
+
+        let tool = skills.load_skill_tool().unwrap();
         assert_eq!(
-            specs[0].parameters["properties"]["name"]["enum"],
+            tool.spec().parameters["properties"]["name"]["enum"],
             json!(["code-review", "summarize"])
         );
-
-        let tool = registry.get(LOAD_SKILL_TOOL_NAME).unwrap();
         fs::remove_file(review.join("SKILL.md")).unwrap();
         let call =
             |arguments| ToolCall::new(ToolCallId::generate(), LOAD_SKILL_TOOL_NAME, arguments);
@@ -285,14 +417,17 @@ mod tests {
             "代码审查-２",
             "---\nname: 代码审查-２\ndescription: Review code\n---\nCheck the diff.",
         );
-        let mut registry = ToolRegistry::new();
-        registry.register_skills([long, normalized]).unwrap();
+        let skills: Vec<Arc<dyn Skill>> = vec![
+            Arc::new(FileSkill::read(&long).unwrap()),
+            Arc::new(FileSkill::read(&normalized).unwrap()),
+        ];
+        let skills = Skills::new(skills).unwrap();
+        let tool = skills.load_skill_tool().unwrap();
         assert_eq!(
-            registry.specs()[0].parameters["properties"]["name"]["enum"],
+            tool.spec().parameters["properties"]["name"]["enum"],
             json!(["代码审查-2", name])
         );
 
-        let tool = registry.get(LOAD_SKILL_TOOL_NAME).unwrap();
         let result = tool
             .execute(&ToolCall::new(
                 ToolCallId::generate(),
@@ -305,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn enforces_skill_file_size_limit_at_registration() {
+    fn enforces_skill_file_size_limit_at_read() {
         let root = TempDir::new().unwrap();
         let header = "---\nname: review\ndescription: Review code\n---\n";
         let mut content = format!(
@@ -313,48 +448,74 @@ mod tests {
             "a".repeat(MAX_SKILL_FILE_BYTES - header.len())
         );
         let directory = write_skill(root.path(), "review", &content);
-        ToolRegistry::new().register_skills([&directory]).unwrap();
+        FileSkill::read(&directory).unwrap();
 
         content.push('a');
         fs::write(directory.join("SKILL.md"), content).unwrap();
-        let mut registry = ToolRegistry::new();
-        let error = registry.register_skills([directory]).unwrap_err();
+        let error = FileSkill::read(&directory).unwrap_err();
         assert!(error.to_string().contains("exceeds the 1 MiB read limit"));
-        assert!(registry.specs().is_empty());
-        assert!(registry.skill_catalog.is_none());
     }
 
     #[test]
-    fn registration_is_atomic_when_a_skill_is_invalid_or_duplicated() {
+    fn file_skill_read_rejects_malformed_or_mismatched_files() {
         let root = TempDir::new().unwrap();
-        let valid = write_skill(
-            root.path(),
-            "review",
-            "---\nname: review\ndescription: Review code\n---\nCheck the diff.",
-        );
-        let mut registry = ToolRegistry::new();
-        registry.register_skills(Vec::<PathBuf>::new()).unwrap();
-        assert!(registry.specs().is_empty());
-
         for content in [
             "# Missing frontmatter",
             "---\nname: broken\ndescription: [invalid\n---\nInstructions.",
             "---\nname: different\ndescription: Wrong folder\n---\nInstructions.",
-            "---\nname: broken\ndescription: ' '\n---\nInstructions.",
         ] {
             let broken = write_skill(root.path(), "broken", content);
-            let error = registry.register_skills([&valid, &broken]).unwrap_err();
+            let error = FileSkill::read(&broken).unwrap_err();
             assert!(error.to_string().contains("SKILL.md"));
-            assert!(registry.specs().is_empty());
         }
+    }
 
-        let error = registry.register_skills([&valid, &valid]).unwrap_err();
+    #[test]
+    fn skills_collection_rejects_invalid_names_and_descriptions() {
+        for (name, description) in [
+            ("Code_Review", "Review code"),
+            ("-review", "Review code"),
+            ("review-", "Review code"),
+            ("re--view", "Review code"),
+            ("review", "   "),
+            ("review", ""),
+        ] {
+            let skill: Arc<dyn Skill> = Arc::new(MemorySkill {
+                name: name.into(),
+                description: description.into(),
+                content: "content".into(),
+            });
+            assert!(Skills::new([skill]).is_err());
+        }
+    }
+
+    #[test]
+    fn skills_collection_is_atomic_when_a_skill_is_invalid_or_duplicated() {
+        let valid: Arc<dyn Skill> = Arc::new(MemorySkill {
+            name: "review".into(),
+            description: "Review code".into(),
+            content: "content".into(),
+        });
+        let empty: [Arc<dyn Skill>; 0] = [];
+        assert!(Skills::new(empty).unwrap().is_empty());
+
+        let invalid: Arc<dyn Skill> = Arc::new(MemorySkill {
+            name: "Broken".into(),
+            description: "Review code".into(),
+            content: "content".into(),
+        });
+        let error = Skills::new([valid.clone(), invalid]).unwrap_err();
+        assert!(error.to_string().contains("invalid skill name"));
+
+        let duplicate: Arc<dyn Skill> = Arc::new(MemorySkill {
+            name: "review".into(),
+            description: "Review code again".into(),
+            content: "content".into(),
+        });
+        let error = Skills::new([valid.clone(), duplicate]).unwrap_err();
         assert!(error.to_string().contains("duplicate skill name"));
-        assert!(registry.specs().is_empty());
 
-        registry.register_skills([&valid]).unwrap();
-        let error = registry.register_skills([&valid]).unwrap_err();
-        assert!(error.to_string().contains("already registered"));
-        assert_eq!(registry.specs().len(), 1);
+        let skills = Skills::new([valid]).unwrap();
+        assert!(!skills.is_empty());
     }
 }
