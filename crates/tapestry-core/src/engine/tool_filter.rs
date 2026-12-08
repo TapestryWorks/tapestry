@@ -40,6 +40,15 @@ fn matches(pattern: &str, name: &str) -> bool {
     backtrack(pattern.as_bytes(), name.as_bytes())
 }
 
+/// Whether `name` matches any of `patterns`, with the same `*`-wildcard
+/// syntax as [`ToolFilter`]. Unlike [`ToolFilter::allows`], an empty pattern
+/// list matches nothing: this is used for an [`super::engine_config::AgentProfile`]'s
+/// explicit tool/skill *subset* selection, where "selected nothing" and "no
+/// subset specified" (`None`, handled separately by the caller) are distinct.
+pub(crate) fn matches_any(patterns: &[String], name: &str) -> bool {
+    patterns.iter().any(|pattern| matches(pattern, name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

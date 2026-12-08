@@ -25,7 +25,7 @@ use crate::telemetry::TraceReporter;
 use crate::tool::{Tool, ToolRegistry};
 
 use super::engine_config::EngineConfig;
-use super::tool_filter::ToolFilter;
+use super::tool_filter;
 
 /// Tool names reserved for the framework. Normal tools MUST NOT use these
 /// names; each appears only when its own functional condition is met (a
@@ -130,19 +130,17 @@ impl AgentEngine {
         }
 
         let global_filter = &snapshot.tools;
-        let profile_filter = profile
-            .and_then(|p| p.tools.as_ref())
-            .map(|patterns| ToolFilter {
-                allow: patterns.clone(),
-                deny: Vec::new(),
-            });
+        let profile_tools = profile.and_then(|p| p.tools.as_ref());
         let mut registry = ToolRegistry::new();
         for name in self.tool_names() {
             if !global_filter.allows(&name) {
                 continue;
             }
-            if let Some(filter) = &profile_filter {
-                if !filter.allows(&name) {
+            // Unlike the global allow/deny lists, an explicit but empty
+            // profile tool subset selects nothing, distinct from `None`
+            // (no subset specified, i.e. use the whole globally-allowed pool).
+            if let Some(patterns) = profile_tools {
+                if !tool_filter::matches_any(patterns, &name) {
                     continue;
                 }
             }
@@ -398,6 +396,7 @@ mod tests {
     use async_trait::async_trait;
     use tapestry_protocol::{ToolCall, ToolResult, ToolSpec};
 
+    use super::tool_filter::ToolFilter;
     use super::*;
     use crate::model::MockLlm;
 
@@ -598,6 +597,38 @@ mod tests {
             .resolve(Some("coder"), &ThreadSettings::default())
             .unwrap();
         assert!(resolved.deps.tools().specs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_explicit_empty_profile_tool_subset_selects_nothing() {
+        // Distinct from `tools: None` (no subset specified, use the whole
+        // globally-allowed pool): `Some(vec![])` is an explicit "select
+        // nothing", not the global allow-list's "empty means allow all".
+        let mut agents = BTreeMap::new();
+        agents.insert(
+            "muted".to_owned(),
+            super::super::engine_config::AgentProfile {
+                tools: Some(Vec::new()),
+                ..Default::default()
+            },
+        );
+        let engine = AgentEngineBuilder::new(llm())
+            .tool(Arc::new(NamedTool("shell")))
+            .config(EngineConfig {
+                agents,
+                ..Default::default()
+            })
+            .build()
+            .await
+            .unwrap();
+        let resolved = engine
+            .resolve(Some("muted"), &ThreadSettings::default())
+            .unwrap();
+        assert!(resolved.deps.tools().specs().is_empty());
+
+        // Meanwhile, no profile at all (or `tools: None`) keeps the full pool.
+        let resolved = engine.resolve(None, &ThreadSettings::default()).unwrap();
+        assert_eq!(resolved.deps.tools().specs().len(), 1);
     }
 
     #[tokio::test]

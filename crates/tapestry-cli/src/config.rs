@@ -6,9 +6,10 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::sync::Arc;
 use tapestry_core::{
-    BuiltinToolsConfig, FileSkill, GenaiProviderConfig, Skill, Skills, ToolRegistry,
-    LOAD_SKILL_TOOL_NAME,
+    AgentProfile, FileSkill, GenaiProviderConfig, ReadFileTool, ShellTool, Skill, Tool,
+    WriteFileTool, LOAD_SKILL_TOOL_NAME,
 };
+use tapestry_protocol::ThreadSettings;
 use url::Url;
 
 #[derive(Deserialize)]
@@ -37,40 +38,45 @@ fn default_allow_tools() -> Vec<String> {
 }
 
 impl AgentConfig {
-    pub(crate) fn tools(&self, cwd: &Path) -> Result<ToolRegistry> {
-        let allows = |name: &str| self.allow_tools.iter().any(|tool| tool == name);
-        let mut registry = ToolRegistry::new();
-        BuiltinToolsConfig {
-            working_directory: cwd.to_owned(),
-            read_file: allows("read_file"),
-            write_file: allows("write_file"),
-            shell: allows("shell"),
-        }
-        .register(&mut registry);
-        Ok(registry)
+    /// Full builtin tool set for the engine's shared pool. Visibility per
+    /// agent is governed by `AgentProfile::tools`, not by which of these are
+    /// constructed; the set is always complete.
+    pub(crate) fn builtin_tools(cwd: &Path) -> Vec<Arc<dyn Tool>> {
+        vec![
+            Arc::new(ReadFileTool::new(cwd)),
+            Arc::new(WriteFileTool::new(cwd)),
+            Arc::new(ShellTool::new(cwd)),
+        ]
     }
 
-    /// Loads the configured skills, respecting the agent's `allow_tools` list.
-    /// Returns an empty collection when `load_skill` is not allowed or no
-    /// skill directories are configured.
-    pub(crate) fn skills(&self) -> Result<Skills> {
-        let allows_load_skill = self
-            .allow_tools
-            .iter()
-            .any(|tool| tool == LOAD_SKILL_TOOL_NAME);
-        if !allows_load_skill || self.skills.is_empty() {
-            return Ok(Skills::default());
+    /// Maps this agent to an [`AgentProfile`]: `system_prompt` becomes the
+    /// profile's settings override, and `allow_tools` becomes its tool name
+    /// subset. `load_skill` is a framework tool and is never filtered by this
+    /// subset; any configured skill directory is always reachable through it.
+    pub(crate) fn profile(&self) -> AgentProfile {
+        AgentProfile {
+            kind: None,
+            settings: ThreadSettings {
+                system_prompt: Some(self.system_prompt.clone()),
+                ..Default::default()
+            },
+            tools: Some(self.allow_tools.clone()),
+            skills: None,
         }
-        let skills = self
-            .skills
+    }
+
+    /// Loads the configured skills as raw instances for registration into an
+    /// `AgentEngineBuilder`'s shared pool. `load_skill` is no longer gated by
+    /// `allow_tools`; any configured skill directory is always loaded.
+    pub(crate) fn skills(&self) -> Result<Vec<Arc<dyn Skill>>> {
+        self.skills
             .iter()
             .map(|directory| {
                 FileSkill::read(directory)
                     .map(|skill| Arc::new(skill) as Arc<dyn Skill>)
                     .with_context(|| format!("load skill from {}", directory.display()))
             })
-            .collect::<Result<Vec<_>>>()?;
-        Skills::new(skills).context("register configured skills")
+            .collect()
     }
 }
 
@@ -207,17 +213,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn agent_allow_tools_defaults_subsets_empty_and_duplicates() {
+    fn agent_allow_tools_defaults_subsets_empty_and_duplicates_map_to_the_profile_tool_list() {
         let cwd = tempfile::tempdir().unwrap();
         let agents = cwd.path().join(".agents");
         fs::create_dir_all(&agents).unwrap();
         for (config, expected) in [
-            ("", vec!["read_file", "shell", "write_file"]),
+            (
+                "",
+                vec!["read_file", "write_file", "shell", LOAD_SKILL_TOOL_NAME],
+            ),
             ("allow_tools: [read_file]", vec!["read_file"]),
             ("allow_tools: []", vec![]),
             (
                 "allow_tools: [shell, write_file, shell]",
-                vec!["shell", "write_file"],
+                vec!["shell", "write_file", "shell"],
             ),
         ] {
             fs::write(
@@ -226,19 +235,15 @@ mod tests {
             )
             .unwrap();
             let agent = load_agent(cwd.path(), None, "reviewer").unwrap();
-            let names: Vec<_> = agent
-                .tools(cwd.path())
-                .unwrap()
-                .specs()
-                .into_iter()
-                .map(|s| s.name)
-                .collect();
-            assert_eq!(names, expected);
+            assert_eq!(
+                agent.profile().tools,
+                Some(expected.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+            );
         }
     }
 
     #[test]
-    fn configured_skills_follow_the_agent_tool_allowlist() {
+    fn configured_skills_load_regardless_of_the_tool_allowlist() {
         let cwd = tempfile::tempdir().unwrap();
         let agents = cwd.path().join(".agents");
         let skill = agents.join("skills/review");
@@ -249,11 +254,7 @@ mod tests {
         )
         .unwrap();
 
-        for (allow_tools, enabled) in [
-            ("", true),
-            ("allow_tools: []", false),
-            ("allow_tools: [read_file]", false),
-        ] {
+        for allow_tools in ["", "allow_tools: []", "allow_tools: [read_file]"] {
             fs::write(
                 agents.join("reviewer.yaml"),
                 format!("system_prompt: Review\nskills: [skills/review]\n{allow_tools}"),
@@ -261,7 +262,10 @@ mod tests {
             .unwrap();
             let agent = load_agent(cwd.path(), None, "reviewer").unwrap();
             let skills = agent.skills().unwrap();
-            assert_eq!(!skills.is_empty(), enabled);
+            assert!(
+                !skills.is_empty(),
+                "skills should load regardless of allow_tools"
+            );
         }
     }
 

@@ -8,8 +8,8 @@ use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use tapestry_adapter_cli::{CliEventAdapter, CliOutput};
 use tapestry_core::{
-    EventSubscription, GenaiProviderConfig, MemoryCompression, MemoryCompressionMode,
-    OpenAiChatModel, TapestryThread, TraceDestination, TraceReporter,
+    AgentEngine, EngineConfig, EventSubscription, GenaiProviderConfig, MemoryCompression,
+    MemoryCompressionMode, OpenAiChatModel, TraceDestination, TraceReporter,
 };
 use tapestry_protocol::{Command, EventAdapter, EventMsg, SubmissionId, ThreadSettings};
 
@@ -151,6 +151,7 @@ async fn run(args: Args) -> Result<()> {
     run_session(
         provider,
         agent_config,
+        args.agent.clone(),
         args.prompt
             .into_iter()
             .map(Ok)
@@ -177,9 +178,11 @@ struct SessionOutput<'a> {
     turn_errors: Option<&'a mut dyn Write>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_session(
     provider: GenaiProviderConfig,
     agent_config: config::AgentConfig,
+    agent_name: Option<String>,
     prompts: impl IntoIterator<Item = io::Result<String>>,
     cwd: &std::path::Path,
     mut output: SessionOutput<'_>,
@@ -187,27 +190,43 @@ async fn run_session(
     settings: ThreadSettings,
 ) -> Result<()> {
     let client = OpenAiChatModel::from_config(&provider).context("initialize chat model")?;
-    let tools = agent_config.tools(cwd).context("register agent tools")?;
     let skills = agent_config.skills().context("load agent skills")?;
-    let mut builder =
-        TapestryThread::builder(Arc::new(client), Arc::new(tools)).with_skills(skills);
+    let mut engine_config = EngineConfig {
+        defaults: ThreadSettings {
+            model: Some(provider.model),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let profile_name = match &agent_name {
+        Some(name) => {
+            engine_config
+                .agents
+                .insert(name.clone(), agent_config.profile());
+            Some(name.clone())
+        }
+        None => {
+            engine_config.defaults.system_prompt = Some(agent_config.system_prompt.clone());
+            None
+        }
+    };
+    let mut engine_builder = AgentEngine::builder(Arc::new(client))
+        .tools(config::AgentConfig::builtin_tools(cwd))
+        .skills(skills)
+        .config(engine_config);
     if let Some(reporter) = &reporter {
-        builder = builder.trace_reporter(reporter.clone());
+        engine_builder = engine_builder.trace_reporter(reporter.clone());
     }
+    let engine = engine_builder.build().await.context("build agent engine")?;
+    let builder = engine
+        .thread_builder(profile_name.as_deref())
+        .context("start thread from agent engine")?;
     let (thread, handle) = builder.spawn();
     let result = async {
         let mut events = handle.subscribe(0).await?;
         let mut adapter = CliEventAdapter::new();
 
-        let configure_id = handle
-            .submit(Command::UpdateSettings {
-                settings: ThreadSettings {
-                    model: Some(provider.model),
-                    system_prompt: Some(agent_config.system_prompt),
-                    ..settings
-                },
-            })
-            .await?;
+        let configure_id = handle.submit(Command::UpdateSettings { settings }).await?;
         let configured =
             print_events(&mut events, &mut adapter, configure_id, output.stdout).await?;
         if let Some(error) = submission_error(&configured) {
@@ -459,6 +478,7 @@ mod tests {
                 run_session(
                     provider,
                     agent_config,
+                    args.agent.clone(),
                     prompts,
                     cwd.path(),
                     SessionOutput {
