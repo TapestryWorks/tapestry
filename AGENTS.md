@@ -51,6 +51,17 @@ Tapestry 是一个采用 Codex SQ/EQ 设计的异步智能体内核：
 
 - 依赖向内：历史投影在 `tapestry_core::projection`，只依赖协议类型，不得引入模型供应商、异步运行时或数据库依赖；事件存储契约在 `store::port`，不得依赖 `store::backends`。格式化层和存储实现依赖内层规则与契约。保留已有的 `store`、crate 根和 formatter 公开路径。
 
+## 架构演进方向（现阶段思路）
+
+整体采用微内核，模块内部采用洋葱分层：微内核决定模块怎么划分、由谁组装，洋葱决定单个模块内部的依赖方向，两者正交、可以共存。新增或重构模块时遵循以下约定：
+
+- 区分参与者和观察者。会改变模型所见内容或事件日志的能力（Llm、Tool、Agent 策略、中间件、skills、MCP、memory）是参与者，只能通过内核提供的有类型、封闭的扩展点接入，其影响必须记录为事件；只读能力（AG-UI/A2A/CLI adapter、trace、指标、持久化同步）是观察者，只订阅事件，位于最外层。
+- 内核保持最小：`tapestry-protocol`、projection、`Recorder`/`EventStore` 端口、`drive_turn`、钩子以及 `Agent`/`Llm`/`Tool` 等 trait，再往外是 thread/Tokio 运行时，最外层是 store backends。skills、MCP、memory、engine 等能力逐步拆成独立 crate，只依赖内核契约，并由 `AgentEngineBuilder` 统一组装。
+- 依赖一律向内：插件外层（IO，如 `RmcpServer`、`FileSkill`）→ 插件内层（纯规则，如 MCP 命名与冲突规则、`Skills` 校验）→ 内核端口（trait）→ `tapestry-protocol`。依赖方向通过 crate 边界和 `Cargo.toml` 固定，不只依赖约定。
+- 插件之间不得直接依赖，只能通过内核契约或事件交互。事件日志始终是唯一事实来源；插件不另建事实来源，需要持久化的插件状态必须能从事件投影得到。
+- 不提供可任意改写请求或响应的通用钩子，`HookCtx::remind` 仍是钩子影响模型上下文的唯一方式。确需新语义时扩展内核的有类型扩展点；`EventMsg` 保持封闭，插件不得自定义事件。
+- 小插件不必强行分层，出现 IO 与规则混杂时再拆分。拆分 crate 属于渐进演进，不追求一次完成。
+
 ## 协议与事件约定
 
 - `SubmissionId` 用于将每个事件与触发它的请求关联；`TurnId` 标识逻辑回合；`ToolCallId` 配对工具调用的开始和结束事件；它是模型提供方给出的不透明字符串（仅在提供方未给出时用 `ToolCallId::generate()` 兜底），任何逻辑都不得解析它；`MessageId` 由 core 为每次模型输出生成，关联同一条助手消息的 `AssistantMessageStart`、`AssistantMessageDelta` 和 `AssistantMessage`。新增操作或事件时必须保持这些 ID 的职责分离。
