@@ -16,12 +16,15 @@ use crate::skills::Skills;
 use crate::telemetry::TraceReporter;
 use crate::tool::ToolRegistry;
 
-use super::{Agent, AgentDeps, AgentFactory, ReactAgent, TurnContext};
+use super::{Agent, AgentFactory, ReactAgent, TurnContext};
 
 /// Starts turns: records the turn prologue, then hands the turn to a fresh
 /// per-turn [`Agent`] built from the configured model, tools and middleware.
 pub struct AgentLoop {
-    deps: AgentDeps,
+    model: Arc<dyn Llm>,
+    tools: Arc<ToolRegistry>,
+    middlewares: Vec<Arc<dyn Middleware>>,
+    skills: Arc<Skills>,
     clock: Arc<dyn Clock>,
     agent_factory: AgentFactory,
     trace_reporter: Option<TraceReporter>,
@@ -39,26 +42,38 @@ impl AgentLoop {
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
-            deps: AgentDeps::new(model, tools),
+            model,
+            tools,
+            middlewares: Vec::new(),
+            skills: Arc::new(Skills::default()),
             clock,
             trace_reporter: None,
             history_recall: false,
-            agent_factory: Arc::new(|deps, config| {
-                Box::new(ReactAgent::new(deps, config.max_tool_iterations))
+            agent_factory: Arc::new(|model, tools, middlewares, skills, _config| {
+                Box::new(ReactAgent::new(model, tools, middlewares, skills))
             }),
         }
     }
 
     pub fn with_agent_factory(
         mut self,
-        factory: impl Fn(AgentDeps, &ThreadConfig) -> Box<dyn Agent> + Send + Sync + 'static,
+        factory: impl Fn(
+                Arc<dyn Llm>,
+                Arc<ToolRegistry>,
+                Vec<Arc<dyn Middleware>>,
+                Arc<Skills>,
+                &ThreadConfig,
+            ) -> Box<dyn Agent>
+            + Send
+            + Sync
+            + 'static,
     ) -> Self {
         self.agent_factory = Arc::new(factory);
         self
     }
 
     pub fn with_middleware(mut self, middleware: Arc<dyn Middleware>) -> Self {
-        self.deps.push_middleware(middleware);
+        self.middlewares.push(middleware);
         self
     }
 
@@ -66,17 +81,17 @@ impl AgentLoop {
         mut self,
         middlewares: impl IntoIterator<Item = Arc<dyn Middleware>>,
     ) -> Self {
-        self.deps = self.deps.with_middlewares(middlewares);
+        self.middlewares.extend(middlewares);
         self
     }
 
-    /// Share `skills` with every turn's [`AgentDeps`] and, if non-empty,
+    /// Share `skills` with every turn's agent and, if non-empty,
     /// register its `load_skill` tool. Replaces a tool of the same name.
     pub fn with_skills(mut self, skills: Arc<Skills>) -> Self {
         if let Some(tool) = skills.load_skill_tool() {
-            self.deps.register_tool(tool);
+            Arc::make_mut(&mut self.tools).register(tool);
         }
-        self.deps.set_skills(skills);
+        self.skills = skills;
         self
     }
 
@@ -135,7 +150,10 @@ impl AgentLoop {
             content,
             name,
             config,
-            self.deps.clone(),
+            self.model.clone(),
+            self.tools.clone(),
+            self.middlewares.clone(),
+            self.skills.clone(),
             &self.agent_factory,
             self.clock.as_ref(),
             self.history_recall,
@@ -146,7 +164,7 @@ impl AgentLoop {
 
 /// Shared turn-running logic: records the turn prologue (environment context,
 /// user message), then drives the per-turn [`Agent`] built by `factory`.
-/// Used by both [`AgentLoop`] (fixed `deps`/`factory`) and
+/// Used by both [`AgentLoop`] (fixed model/tools/`factory`) and
 /// `crate::engine::AgentEngine` (resolved afresh each turn).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn drive_turn(
@@ -155,7 +173,10 @@ pub(crate) async fn drive_turn(
     content: String,
     name: Option<String>,
     config: &ThreadConfig,
-    mut deps: AgentDeps,
+    model: Arc<dyn Llm>,
+    mut tools: Arc<ToolRegistry>,
+    middlewares: Vec<Arc<dyn Middleware>>,
+    skills: Arc<Skills>,
     factory: &AgentFactory,
     clock: &dyn Clock,
     history_recall: bool,
@@ -177,13 +198,13 @@ pub(crate) async fn drive_turn(
         .await?;
 
     if history_recall {
-        deps.register_tool(Arc::new(RecallHistoryTool::new(
+        Arc::make_mut(&mut tools).register(Arc::new(RecallHistoryTool::new(
             recorder.event_store().clone(),
             recorder.thread_id(),
             turn_start.log_position,
         )));
     }
-    let mut agent = factory(deps, config);
+    let mut agent = factory(model, tools, middlewares, skills, config);
     let mut ctx = TurnContext::new(recorder, config, turn_id);
     ctx.personal_memory_source = config.personal_memory.then_some(user);
     agent.forward_with_hooks(&mut ctx).await
@@ -721,15 +742,27 @@ mod tests {
     }
 
     struct OverriddenStepsAgent {
-        deps: AgentDeps,
+        deps: ReactAgent,
         reasoning_calls: Arc<AtomicUsize>,
         acting_calls: Arc<AtomicUsize>,
     }
 
     #[async_trait]
     impl Agent for OverriddenStepsAgent {
-        fn deps(&self) -> &AgentDeps {
-            &self.deps
+        fn model(&self) -> &Arc<dyn crate::Llm> {
+            self.deps.model()
+        }
+
+        fn tools(&self) -> &Arc<crate::ToolRegistry> {
+            self.deps.tools()
+        }
+
+        fn middlewares(&self) -> &[Arc<dyn crate::Middleware>] {
+            self.deps.middlewares()
+        }
+
+        fn skills(&self) -> &Arc<crate::skills::Skills> {
+            self.deps.skills()
         }
 
         async fn reasoning(
@@ -766,12 +799,24 @@ mod tests {
         }
     }
 
-    struct OverriddenForwardAgent(AgentDeps);
+    struct OverriddenForwardAgent(ReactAgent);
 
     #[async_trait]
     impl Agent for OverriddenForwardAgent {
-        fn deps(&self) -> &AgentDeps {
-            &self.0
+        fn model(&self) -> &Arc<dyn crate::Llm> {
+            self.0.model()
+        }
+
+        fn tools(&self) -> &Arc<crate::ToolRegistry> {
+            self.0.tools()
+        }
+
+        fn middlewares(&self) -> &[Arc<dyn crate::Middleware>] {
+            self.0.middlewares()
+        }
+
+        fn skills(&self) -> &Arc<crate::skills::Skills> {
+            self.0.skills()
         }
 
         async fn forward(&mut self, _ctx: &mut TurnContext<'_>) -> Result<TurnOutcome, CoreError> {
@@ -2621,13 +2666,15 @@ mod tests {
             .with_middleware(Arc::new(Probe::new("hooks", trace.clone())));
         let reasoning_count = reasoning_calls.clone();
         let acting_count = acting_calls.clone();
-        h.agent = h.agent.with_agent_factory(move |deps, _| {
-            Box::new(OverriddenStepsAgent {
-                deps,
-                reasoning_calls: reasoning_count.clone(),
-                acting_calls: acting_count.clone(),
-            })
-        });
+        h.agent = h
+            .agent
+            .with_agent_factory(move |model, tools, middlewares, skills, _| {
+                Box::new(OverriddenStepsAgent {
+                    deps: ReactAgent::new(model, tools, middlewares, skills),
+                    reasoning_calls: reasoning_count.clone(),
+                    acting_calls: acting_count.clone(),
+                })
+            });
 
         let (result, events, _) = h.turn("go").await;
 
@@ -2685,7 +2732,14 @@ mod tests {
         h.agent = h.agent.with_middleware(Arc::new(probe));
         h.agent = h
             .agent
-            .with_agent_factory(|deps, _| Box::new(OverriddenForwardAgent(deps)));
+            .with_agent_factory(|model, tools, middlewares, skills, _| {
+                Box::new(OverriddenForwardAgent(ReactAgent::new(
+                    model,
+                    tools,
+                    middlewares,
+                    skills,
+                )))
+            });
 
         let (result, events, _) = h.turn("go").await;
 
@@ -2735,23 +2789,25 @@ mod tests {
         for (requested, retained, allow_tools) in cases {
             let model = ScriptedModel::new(vec![resp(None, requested)]);
             let mut h = Harness::without_time(model, &ThreadConfig::default());
-            h.agent = h.agent.with_agent_factory(move |deps, _| {
-                Box::new(ScriptAgent::new(
-                    deps,
-                    vec![
-                        TurnStep::CallModel {
-                            allow_tools,
-                            reminder: None,
-                        },
-                        TurnStep::Done {
-                            finish: FinishReason::Completed,
-                            last_agent_message: None,
-                        },
-                    ],
-                    vec![retained.clone()],
-                    None,
-                ))
-            });
+            h.agent = h
+                .agent
+                .with_agent_factory(move |model, tools, middlewares, skills, _| {
+                    Box::new(ScriptAgent::new(
+                        ReactAgent::new(model, tools, middlewares, skills),
+                        vec![
+                            TurnStep::CallModel {
+                                allow_tools,
+                                reminder: None,
+                            },
+                            TurnStep::Done {
+                                finish: FinishReason::Completed,
+                                last_agent_message: None,
+                            },
+                        ],
+                        vec![retained.clone()],
+                        None,
+                    ))
+                });
 
             let (result, events, _) = h.turn("go").await;
             assert!(matches!(result, Err(CoreError::Internal(_))));
@@ -2785,7 +2841,14 @@ mod tests {
         );
         h.agent = h
             .agent
-            .with_agent_factory(|deps, _| Box::new(InfiniteAgent(deps)));
+            .with_agent_factory(|model, tools, middlewares, skills, _| {
+                Box::new(InfiniteAgent(ReactAgent::new(
+                    model,
+                    tools,
+                    middlewares,
+                    skills,
+                )))
+            });
 
         let (result, events, _) = h.turn("go").await;
         assert!(matches!(result, Err(CoreError::Internal(_))));
@@ -2813,24 +2876,26 @@ mod tests {
             resp(Some("answer"), vec![]),
         ]);
         let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
-        h.agent = h.agent.with_agent_factory(|deps, _| {
-            Box::new(ScriptAgent::new(
-                deps,
-                vec![
-                    TurnStep::CallModel { allow_tools: true },
-                    TurnStep::CallModel {
-                        allow_tools: false,
-                        reminder: Some(SystemReminder::ToolLimitReached),
-                    },
-                    TurnStep::Done {
-                        finish: FinishReason::ExceedMaxIters,
-                        last_agent_message: Some("policy finished".into()),
-                    },
-                ],
-                vec![vec![], vec![]],
-                None,
-            ))
-        });
+        h.agent = h
+            .agent
+            .with_agent_factory(|model, tools, middlewares, skills, _| {
+                Box::new(ScriptAgent::new(
+                    ReactAgent::new(model, tools, middlewares, skills),
+                    vec![
+                        TurnStep::CallModel { allow_tools: true },
+                        TurnStep::CallModel {
+                            allow_tools: false,
+                            reminder: Some(SystemReminder::ToolLimitReached),
+                        },
+                        TurnStep::Done {
+                            finish: FinishReason::ExceedMaxIters,
+                            last_agent_message: Some("policy finished".into()),
+                        },
+                    ],
+                    vec![vec![], vec![]],
+                    None,
+                ))
+            });
 
         let (result, events, _) = h.turn("go").await;
         result.unwrap();
@@ -2877,21 +2942,23 @@ mod tests {
         let mut h = Harness::without_time(model, &ThreadConfig::default());
         let captured = results.clone();
         let expected_second = second.clone();
-        h.agent = h.agent.with_agent_factory(move |deps, _| {
-            Box::new(ScriptAgent::new(
-                deps,
-                vec![
-                    TurnStep::CallModel { allow_tools: true },
-                    TurnStep::CallModel { allow_tools: true },
-                    TurnStep::Done {
-                        finish: FinishReason::Completed,
-                        last_agent_message: Some("done".into()),
-                    },
-                ],
-                vec![vec![second.clone()], vec![]],
-                Some(captured.clone()),
-            ))
-        });
+        h.agent = h
+            .agent
+            .with_agent_factory(move |model, tools, middlewares, skills, _| {
+                Box::new(ScriptAgent::new(
+                    ReactAgent::new(model, tools, middlewares, skills),
+                    vec![
+                        TurnStep::CallModel { allow_tools: true },
+                        TurnStep::CallModel { allow_tools: true },
+                        TurnStep::Done {
+                            finish: FinishReason::Completed,
+                            last_agent_message: Some("done".into()),
+                        },
+                    ],
+                    vec![vec![second.clone()], vec![]],
+                    Some(captured.clone()),
+                ))
+            });
 
         let (result, events, _) = h.turn("go").await;
         result.unwrap();
@@ -2947,20 +3014,22 @@ mod tests {
         let mut h = Harness::without_time(model, &ThreadConfig::default());
         let captured = results.clone();
         let expected_calls = calls.clone();
-        h.agent = h.agent.with_agent_factory(move |deps, _| {
-            Box::new(ScriptAgent::new(
-                deps,
-                vec![
-                    TurnStep::CallModel { allow_tools: true },
-                    TurnStep::Done {
-                        finish: FinishReason::Completed,
-                        last_agent_message: None,
-                    },
-                ],
-                vec![calls.clone()],
-                Some(captured.clone()),
-            ))
-        });
+        h.agent = h
+            .agent
+            .with_agent_factory(move |model, tools, middlewares, skills, _| {
+                Box::new(ScriptAgent::new(
+                    ReactAgent::new(model, tools, middlewares, skills),
+                    vec![
+                        TurnStep::CallModel { allow_tools: true },
+                        TurnStep::Done {
+                            finish: FinishReason::Completed,
+                            last_agent_message: None,
+                        },
+                    ],
+                    vec![calls.clone()],
+                    Some(captured.clone()),
+                ))
+            });
 
         h.turn("go").await.0.unwrap();
         let received = results.lock().unwrap();
@@ -2994,21 +3063,23 @@ mod tests {
         let mut h = Harness::without_time(model, &ThreadConfig::default());
         let created = Arc::new(AtomicUsize::new(0));
         let factory_created = created.clone();
-        h.agent = h.agent.with_agent_factory(move |deps, _| {
-            factory_created.fetch_add(1, Ordering::SeqCst);
-            Box::new(ScriptAgent::new(
-                deps,
-                vec![
-                    TurnStep::CallModel { allow_tools: true },
-                    TurnStep::Done {
-                        finish: FinishReason::Completed,
-                        last_agent_message: Some("fresh".into()),
-                    },
-                ],
-                vec![vec![]],
-                None,
-            ))
-        });
+        h.agent = h
+            .agent
+            .with_agent_factory(move |model, tools, middlewares, skills, _| {
+                factory_created.fetch_add(1, Ordering::SeqCst);
+                Box::new(ScriptAgent::new(
+                    ReactAgent::new(model, tools, middlewares, skills),
+                    vec![
+                        TurnStep::CallModel { allow_tools: true },
+                        TurnStep::Done {
+                            finish: FinishReason::Completed,
+                            last_agent_message: Some("fresh".into()),
+                        },
+                    ],
+                    vec![vec![]],
+                    None,
+                ))
+            });
 
         assert!(h.turn("first").await.0.is_ok());
         assert!(h.turn("second").await.0.is_ok());

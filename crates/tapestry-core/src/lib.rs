@@ -28,15 +28,15 @@ pub mod tool;
 
 pub use agent::AgentLoop;
 pub use agent::{
-    Agent, AgentDeps, AgentFactory, ReactAgent, ReasoningOutput, StepOutput, StreamedMessage,
-    TurnContext, TurnOutcome, TurnStep,
+    Agent, AgentFactory, ReactAgent, ReasoningOutput, StepOutput, StreamedMessage, TurnContext,
+    TurnOutcome, TurnStep,
 };
 pub use builtin_tools::{BuiltinToolsConfig, ReadFileTool, ShellTool, WriteFileTool};
 pub use clock::{Clock, ClockError, ClockReading, FixedClock, SystemClock};
 pub use config::ThreadConfig;
 pub use engine::{
-    AgentEngine, AgentEngineBuilder, AgentProfile, EngineConfig, ToolFilter, TurnResources,
-    FRAMEWORK_TOOL_NAMES, REACT_AGENT_KIND,
+    AgentEngine, AgentEngineBuilder, AgentProfile, EngineConfig, SkillFilter, ToolFilter,
+    TurnResources, FRAMEWORK_TOOL_NAMES, REACT_AGENT_KIND,
 };
 pub use error::CoreError;
 pub use formatter::prompt::{
@@ -94,11 +94,10 @@ mod compatibility_tests {
     #[test]
     fn react_agent_matches_the_agent_trait() {
         let agent = crate::ReactAgent::new(
-            crate::AgentDeps::new(
-                std::sync::Arc::new(crate::MockLlm),
-                std::sync::Arc::new(crate::ToolRegistry::new()),
-            ),
-            3,
+            std::sync::Arc::new(crate::MockLlm),
+            std::sync::Arc::new(crate::ToolRegistry::new()),
+            Vec::new(),
+            std::sync::Arc::new(crate::skills::Skills::default()),
         );
         let _: &dyn crate::Agent = &agent;
         let _: &dyn crate::agent::agent_trait::Agent = &agent;

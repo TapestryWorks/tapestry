@@ -47,67 +47,6 @@ pub struct TurnOutcome {
     pub last_agent_message: Option<String>,
 }
 
-/// Model, tools and middleware dependencies for an [`Agent`].
-#[derive(Clone)]
-pub struct AgentDeps {
-    model: Arc<dyn Llm>,
-    tools: Arc<ToolRegistry>,
-    middlewares: Vec<Arc<dyn Middleware>>,
-    skills: Arc<Skills>,
-}
-
-impl AgentDeps {
-    pub fn new(model: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> Self {
-        Self {
-            model,
-            tools,
-            middlewares: Vec::new(),
-            skills: Arc::new(Skills::default()),
-        }
-    }
-
-    pub fn with_middleware(mut self, middleware: Arc<dyn Middleware>) -> Self {
-        self.middlewares.push(middleware);
-        self
-    }
-
-    pub fn with_middlewares(
-        mut self,
-        middlewares: impl IntoIterator<Item = Arc<dyn Middleware>>,
-    ) -> Self {
-        self.middlewares.extend(middlewares);
-        self
-    }
-
-    pub fn push_middleware(&mut self, middleware: Arc<dyn Middleware>) {
-        self.middlewares.push(middleware);
-    }
-
-    pub(crate) fn register_tool(&mut self, tool: Arc<dyn crate::Tool>) {
-        Arc::make_mut(&mut self.tools).register(tool);
-    }
-
-    pub fn model(&self) -> &Arc<dyn Llm> {
-        &self.model
-    }
-
-    pub fn tools(&self) -> &Arc<ToolRegistry> {
-        &self.tools
-    }
-
-    pub fn skills(&self) -> &Arc<Skills> {
-        &self.skills
-    }
-
-    pub(crate) fn set_skills(&mut self, skills: Arc<Skills>) {
-        self.skills = skills;
-    }
-
-    pub fn middlewares(&self) -> &[Arc<dyn Middleware>] {
-        &self.middlewares
-    }
-}
-
 /// Mutable state belonging to one running turn.
 pub struct TurnContext<'a> {
     pub recorder: &'a mut Recorder,
@@ -373,19 +312,13 @@ pub struct ReasoningOutput {
 /// All middleware hooks run in registration order.
 #[async_trait]
 pub trait Agent: Send + Sync {
-    fn deps(&self) -> &AgentDeps;
+    fn model(&self) -> &Arc<dyn Llm>;
 
-    fn model(&self) -> &Arc<dyn Llm> {
-        self.deps().model()
-    }
+    fn tools(&self) -> &Arc<ToolRegistry>;
 
-    fn tools(&self) -> &ToolRegistry {
-        self.deps().tools()
-    }
+    fn middlewares(&self) -> &[Arc<dyn Middleware>];
 
-    fn middlewares(&self) -> &[Arc<dyn Middleware>] {
-        self.deps().middlewares()
-    }
+    fn skills(&self) -> &Arc<Skills>;
 
     /// Consumes one model stream and records its text deltas.
     async fn reasoning(
@@ -475,7 +408,7 @@ pub trait Agent: Send + Sync {
         let tools = allow_tools.then(|| self.tools());
         let mut system_prompt = ctx.config.effective_system_prompt();
         if allow_tools {
-            if let Some(catalog) = self.deps().skills().catalog() {
+            if let Some(catalog) = self.skills().catalog() {
                 let prompt = system_prompt.get_or_insert_with(String::new);
                 if !prompt.is_empty() {
                     prompt.push_str("\n\n");
@@ -486,7 +419,7 @@ pub trait Agent: Send + Sync {
         let request = ModelRequest {
             system_prompt,
             events,
-            tools: tools.map(ToolRegistry::specs).unwrap_or_default(),
+            tools: tools.map(|tools| tools.specs()).unwrap_or_default(),
             iteration,
         };
         let span = ctx
@@ -789,8 +722,19 @@ pub trait Agent: Send + Sync {
     }
 }
 
-/// Creates a fresh per-turn agent from its deps and the thread configuration.
-pub type AgentFactory = Arc<dyn Fn(AgentDeps, &ThreadConfig) -> Box<dyn Agent> + Send + Sync>;
+/// Creates a fresh per-turn agent from the turn's model, tools, middleware,
+/// skills and the thread configuration.
+pub type AgentFactory = Arc<
+    dyn Fn(
+            Arc<dyn Llm>,
+            Arc<ToolRegistry>,
+            Vec<Arc<dyn Middleware>>,
+            Arc<Skills>,
+            &ThreadConfig,
+        ) -> Box<dyn Agent>
+        + Send
+        + Sync,
+>;
 
 #[cfg(test)]
 mod tests {
@@ -911,8 +855,12 @@ mod tests {
             include_time_context: false,
             ..ThreadConfig::default()
         };
-        let deps = AgentDeps::new(Arc::new(MockLlm), Arc::new(ToolRegistry::new()));
-        let mut agent = crate::agent::ReactAgent::new(deps, 1);
+        let mut agent = crate::agent::ReactAgent::new(
+            Arc::new(MockLlm),
+            Arc::new(ToolRegistry::new()),
+            Vec::new(),
+            Arc::new(Skills::default()),
+        );
         let mut ctx = TurnContext::new(&mut recorder, &config, TurnId::new());
         agent.forward_with_hooks(&mut ctx).await.unwrap();
     }

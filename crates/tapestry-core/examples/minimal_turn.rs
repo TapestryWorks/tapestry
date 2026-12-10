@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use tapestry_core::{AgentEngine, EchoTool, EngineConfig, MockLlm};
+use tapestry_core::{AgentEngine, AgentProfile, EchoTool, EngineConfig, MockLlm};
 use tapestry_protocol::{Command, EventMsg, ThreadSettings};
 
 #[tokio::main]
@@ -15,7 +15,7 @@ async fn main() {
     let engine = AgentEngine::builder(Arc::new(MockLlm))
         .tool(Arc::new(EchoTool))
         .config(EngineConfig {
-            defaults: ThreadSettings {
+            defaults: AgentProfile {
                 model: Some("mock-model".into()),
                 system_prompt: Some("You are Tapestry.".into()),
                 ..Default::default()

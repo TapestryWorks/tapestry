@@ -226,18 +226,14 @@ impl Skills {
         self.skills.keys().map(String::as_str)
     }
 
-    /// A new collection containing only the already-validated skills named in
-    /// `names` (silently ignoring any that aren't present). Used to build an
-    /// agent profile's skill subset from the engine's shared pool.
-    pub fn subset(&self, names: &[String]) -> Self {
-        let skills = names
+    /// A new collection containing only the skills whose name satisfies
+    /// `keep`. Used to apply skill filters to the engine's shared pool.
+    pub fn filtered(&self, keep: impl Fn(&str) -> bool) -> Self {
+        let skills = self
+            .skills
             .iter()
-            .filter_map(|name| {
-                let normalized = normalize_skill_name(name);
-                self.skills
-                    .get(&normalized)
-                    .map(|skill| (normalized, skill.clone()))
-            })
+            .filter(|(name, _)| keep(name))
+            .map(|(name, skill)| (name.clone(), skill.clone()))
             .collect();
         Self { skills }
     }
@@ -329,17 +325,17 @@ mod tests {
     }
 
     #[test]
-    fn subset_selects_only_the_requested_names_and_ignores_unknown_ones() {
+    fn filtered_keeps_only_names_the_predicate_accepts() {
         let skills = Skills::new([
             Arc::new(NamedSkill("a")) as Arc<dyn Skill>,
             Arc::new(NamedSkill("b")),
         ])
         .unwrap();
-        let subset = skills.subset(&["a".to_owned(), "missing".to_owned()]);
+        let subset = skills.filtered(|name| name == "a");
         assert_eq!(subset.names().collect::<Vec<_>>(), vec!["a"]);
         assert!(!subset.is_empty());
 
-        let empty = skills.subset(&[]);
+        let empty = skills.filtered(|_| false);
         assert!(empty.is_empty());
         assert!(empty.catalog().is_none());
     }

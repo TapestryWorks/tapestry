@@ -14,4 +14,4 @@ pub use agent_engine::{
     AgentEngine, AgentEngineBuilder, TurnResources, FRAMEWORK_TOOL_NAMES, REACT_AGENT_KIND,
 };
 pub use engine_config::{AgentProfile, EngineConfig};
-pub use tool_filter::ToolFilter;
+pub use tool_filter::{SkillFilter, ToolFilter};

@@ -8,8 +8,8 @@ use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use tapestry_adapter_cli::{CliEventAdapter, CliOutput};
 use tapestry_core::{
-    AgentEngine, EngineConfig, EventSubscription, GenaiProviderConfig, MemoryCompression,
-    MemoryCompressionMode, OpenAiChatModel, TraceDestination, TraceReporter,
+    AgentEngine, AgentProfile, EngineConfig, EventSubscription, GenaiProviderConfig,
+    MemoryCompression, MemoryCompressionMode, OpenAiChatModel, TraceDestination, TraceReporter,
 };
 use tapestry_protocol::{Command, EventAdapter, EventMsg, SubmissionId, ThreadSettings};
 
@@ -192,7 +192,7 @@ async fn run_session(
     let client = OpenAiChatModel::from_config(&provider).context("initialize chat model")?;
     let skills = agent_config.skills().context("load agent skills")?;
     let mut engine_config = EngineConfig {
-        defaults: ThreadSettings {
+        defaults: AgentProfile {
             model: Some(provider.model),
             ..Default::default()
         },

@@ -188,7 +188,7 @@ adapter -> event
 
 ### State machine and driver
 
-`Agent` is an async, per-turn execution interface (`Send + Sync`). Implementors provide `AgentDeps` (model, `ToolRegistry`, middleware); the default methods implement the standard ReAct driver and can be overridden at three levels:
+`Agent` is an async, per-turn execution interface (`Send + Sync`). Implementors provide four required accessors — `model()`, `tools()`, `middlewares()`, `skills()` — typically backed by their own fields (`ReactAgent::new(model, tools, middlewares, skills)`). The default methods implement the standard ReAct driver and can be overridden at three levels:
 
 - `reasoning(ctx, request: ModelRequest)` is the single model execution point. Its default implementation consumes `Llm::stream`, records text deltas, and returns a `ReasoningOutput`. It does not expose a `Recorder` to the model implementation.
 - `acting(call: &ToolCall)` is the single-tool execution point. Its default implementation calls the matching registered tool and returns `NotFound` for unknown tools.
@@ -204,11 +204,11 @@ The model step records `ModelRequestStarted`, flushes queued reminders, reads th
 
 After each successful model step and each execution of the pending tool calls, the scheduler computes a default next step and runs `after_step` with a read-only `StepOutput` and that mutable plan. Later middleware can replace a nonterminal plan. `Done` is locked when it is the default or first selected; later middleware still observes it but cannot change the termination or its outcome. Invalid transitions are runtime errors. If the selected model step does not execute its returned tool calls, the complete assistant message omits those calls, preserves text and records a warning with the ignored count. This avoids dangling calls in history.
 
-`AgentLoop` starts turns: it records `TurnStarted`, the optional environment context and the user message, then creates a fresh agent with its `AgentFactory` (`Fn(AgentDeps, &ThreadConfig) -> Box<dyn Agent>`, receiving the loop's model, tools and middleware) and runs `forward_with_hooks`. Install custom agents with `AgentLoop::with_agent_factory` and inject the configured loop with `ThreadBuilder::agent_loop(AgentLoop)`.
+`AgentLoop` starts turns: it records `TurnStarted`, the optional environment context and the user message, then creates a fresh agent with its `AgentFactory` (`Fn(Arc<dyn Llm>, Arc<ToolRegistry>, Vec<Arc<dyn Middleware>>, Arc<Skills>, &ThreadConfig) -> Box<dyn Agent>`, receiving the loop's model, tools and middleware) and runs `forward_with_hooks`. Install custom agents with `AgentLoop::with_agent_factory` and inject the configured loop with `ThreadBuilder::agent_loop(AgentLoop)`.
 
 ### Middleware hooks
 
-Middleware is bound through `AgentDeps` or `AgentLoop::with_middleware` /
+Middleware is passed to the `AgentFactory`; `AgentLoop::with_middleware` /
 `with_middlewares`
 bind it to every agent the loop creates, and the constructors default to none.
 All hooks run in middleware registration order, including `after_turn`,
@@ -423,11 +423,11 @@ whenever they share a profile (or both use none).
 ### Config priority
 
 Each turn's effective `ThreadConfig` is built by applying four layers of
-`ThreadSettings` in increasing priority, each only overriding fields it sets
+settings (an `AgentProfile` contributes its flattened settings fields) in increasing priority, each only overriding fields it sets
 (`ThreadConfig::apply_settings`, unchanged from the pre-engine thread path):
 
 ```text
-built-in defaults  <  thread UpdateSettings  <  engine EngineConfig.defaults  <  selected AgentProfile.settings
+built-in defaults  <  thread UpdateSettings  <  engine EngineConfig.defaults  <  selected AgentProfile
 ```
 
 The engine's own configuration therefore outranks whatever a thread's client
@@ -443,8 +443,8 @@ whatever the client itself requested.
 is called once per turn, not once per thread, and is the mechanism behind hot
 reload: it reads one `Arc<EngineConfig>` snapshot via `ArcSwap::load_full()` and
 uses it for the entire turn, so an `update_config` racing with an in-flight
-turn never changes that turn's view. `TurnResources { config, deps, factory }`
-bundles the merged `ThreadConfig`, a fresh `AgentDeps` (model, filtered
+turn never changes that turn's view. `TurnResources { config, model, tools, middlewares, skills, factory }`
+bundles the merged `ThreadConfig`, a fresh set of resources (model, filtered
 `ToolRegistry`, skill subset, middleware), and the `AgentFactory` for the
 profile's agent `kind` (`"react"` when unset).
 
@@ -460,23 +460,22 @@ required.
 
 ### Tool allow/deny lists and framework tools
 
-`EngineConfig.tools: ToolFilter { allow: Vec<String>, deny: Vec<String> }` is a
-global list matched against tool names with `*` wildcards (matching any run of
+`AgentProfile.tool_filters: ToolFilter { allow: Vec<String>, deny: Vec<String> }` is a
+list matched against tool names with `*` wildcards (matching any run of
 characters, including none; every other character matches literally and
 case-sensitively). An empty `allow` list means every tool is allowed; `deny`
 always wins when both lists match the same name; an entry that matches no
 tool the engine actually registers is silently inert rather than rejected.
-`resolve` applies this global filter first, then (if the profile specifies an
-explicit tool list) a profile-level subset selection using the same wildcard
-syntax but different empty-list semantics: `tool_filter::matches_any` treats an
-explicit empty list as "select nothing", distinct from `AgentProfile.tools:
-None` ("no subset specified, use the whole globally-allowed pool"). The
-profile subset can only narrow the globally-allowed set, never widen past the
-global `deny` list.
+`resolve` merges two layers — `EngineConfig.defaults.tool_filters` (the
+engine-wide filter) and the selected profile's `tool_filters` — by concatenating the allow lists and concatenating
+the deny lists (`ToolFilter::merged`). Deny still wins and an empty combined
+allow list allows everything, so any layer's `deny` is final while allow
+entries accumulate. To select nothing, use `deny: ["*"]`. `skill_filters`
+(`SkillFilter` = `ToolFilter`) work the same way on skill names.
 
 `FRAMEWORK_TOOL_NAMES` (`load_skill`, `recall_history`, `extract_personal_memory`)
 are reserved: `AgentEngineBuilder::build` rejects a registered tool using one of
-these names, and `resolve`/`drive_turn` never gate their presence by the global
+these names, and `resolve`/`drive_turn` never gate their presence by the engine-wide
 or profile tool lists. Each appears only when its own functional condition
 holds instead: `load_skill` when the resolved skill subset is non-empty
 (`Skills::load_skill_tool()`), `recall_history` when the engine (or, on the
@@ -487,14 +486,14 @@ enabled for the turn.
 ### Agent profiles
 
 `EngineConfig.agents: BTreeMap<String, AgentProfile>` names zero or more
-profiles; `AgentProfile { kind: Option<String>, settings: ThreadSettings
-(flattened), tools: Option<Vec<String>>, skills: Option<Vec<String>> }` is
-deserializable from YAML. `kind` selects a registered agent implementation
-(`"react"` when unset); `settings` is this profile's layer in the priority
-chain above; `tools` is an optional wildcard-pattern subset of the
-globally-allowed tools (`None` = the whole pool, `Some(vec![])` = none);
-`skills` is an optional subset of skill names (`None` = every skill, `Some(vec![])`
-= none, selected via `Skills::subset`). A thread created with
+profiles; `AgentProfile { kind, model, system_prompt, max_tool_iterations, agent_name,
+include_time_context, memory_compression, personal_memory, tool_filters,
+skill_filters }` (all optional, `deny_unknown_fields`) is deserializable from
+YAML. `EngineConfig.defaults` is also an `AgentProfile`; an unset profile field
+falls back to it. `kind` selects a registered agent implementation (`"react"`
+when unset); the settings fields form this profile's layer in the priority
+chain above; `tool_filters`/`skill_filters` are `ToolFilter`s merged
+with the defaults filters (skills are selected via `Skills::filtered`). A thread created with
 `engine.thread_builder(Some("name"))` for an unknown profile fails immediately;
 if a later `update_config` removes a profile a thread already uses, that
 thread's next `StartTurn` ends with a submission-scoped `Error` event (via
@@ -590,10 +589,10 @@ names, and fails atomically so no partial registration is possible.
 `Skills::catalog()` renders a system-prompt listing of name and description
 pairs (`None` when empty); `Skills::load_skill_tool()` returns the `load_skill`
 tool that resolves a skill by name to its full `content()` (`None` when
-empty). `AgentDeps` owns `skills: Arc<Skills>`; `reasoning_with_hooks` appends
+empty). The `AgentFactory` receives `Arc<Skills>`; `reasoning_with_hooks` appends
 the catalog to the system prompt only when `allow_tools` is true for that
 request. `AgentLoop::with_skills` registers `load_skill` into that loop's own
-tool registry and sets its `AgentDeps.skills`; `ThreadBuilder::with_skills`
+tool registry and stores the collection; `ThreadBuilder::with_skills`
 stores the collection and applies this wiring in `start()`, after resolving
 either the default or a caller-supplied custom `AgentLoop`, so custom loops
 receive the same catalog/tool wiring as the default one.

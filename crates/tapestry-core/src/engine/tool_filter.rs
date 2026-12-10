@@ -17,7 +17,21 @@ pub struct ToolFilter {
     pub deny: Vec<String>,
 }
 
+/// Skill allow/deny lists; same syntax and semantics as [`ToolFilter`],
+/// matched against skill names.
+pub type SkillFilter = ToolFilter;
+
 impl ToolFilter {
+    /// This filter combined with `other`: allow lists and deny lists are each
+    /// concatenated (set union). Deny still wins and an empty combined allow
+    /// list still allows everything.
+    pub fn merged(&self, other: &ToolFilter) -> ToolFilter {
+        ToolFilter {
+            allow: self.allow.iter().chain(&other.allow).cloned().collect(),
+            deny: self.deny.iter().chain(&other.deny).cloned().collect(),
+        }
+    }
+
     /// Whether `name` is allowed by this filter.
     pub fn allows(&self, name: &str) -> bool {
         if self.deny.iter().any(|pattern| matches(pattern, name)) {
@@ -38,15 +52,6 @@ fn matches(pattern: &str, name: &str) -> bool {
         }
     }
     backtrack(pattern.as_bytes(), name.as_bytes())
-}
-
-/// Whether `name` matches any of `patterns`, with the same `*`-wildcard
-/// syntax as [`ToolFilter`]. Unlike [`ToolFilter::allows`], an empty pattern
-/// list matches nothing: this is used for an [`super::engine_config::AgentProfile`]'s
-/// explicit tool/skill *subset* selection, where "selected nothing" and "no
-/// subset specified" (`None`, handled separately by the caller) are distinct.
-pub(crate) fn matches_any(patterns: &[String], name: &str) -> bool {
-    patterns.iter().any(|pattern| matches(pattern, name))
 }
 
 #[cfg(test)]
@@ -88,6 +93,23 @@ mod tests {
         assert!(filter.allows("read_file"));
         assert!(!filter.allows("write_file"));
         assert!(!filter.allows("shell"));
+    }
+
+    #[test]
+    fn merged_unions_allow_and_deny_lists() {
+        let outer = ToolFilter {
+            allow: vec!["a".into()],
+            deny: vec!["x".into()],
+        };
+        let inner = ToolFilter {
+            allow: vec!["b".into(), "x".into()],
+            deny: vec!["y".into()],
+        };
+        let merged = outer.merged(&inner);
+        assert_eq!(merged.allow, vec!["a", "b", "x"]);
+        assert_eq!(merged.deny, vec!["x", "y"]);
+        assert!(merged.allows("a") && merged.allows("b"));
+        assert!(!merged.allows("x") && !merged.allows("y") && !merged.allows("c"));
     }
 
     #[test]

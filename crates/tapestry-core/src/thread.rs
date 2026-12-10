@@ -588,7 +588,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::agent::{Agent, AgentDeps, StepOutput, TurnOutcome, TurnStep};
+    use crate::agent::{Agent, ReactAgent, StepOutput, TurnOutcome, TurnStep};
     use crate::clock::FixedClock;
     use crate::formatter::prompt::render_system_reminder;
     use crate::formatter::{Formatter, OpenAiFormatter};
@@ -1428,13 +1428,25 @@ mod tests {
     }
 
     struct ThreadPolicy {
-        deps: AgentDeps,
+        deps: ReactAgent,
     }
 
     #[async_trait::async_trait]
     impl Agent for ThreadPolicy {
-        fn deps(&self) -> &AgentDeps {
-            &self.deps
+        fn model(&self) -> &Arc<dyn Llm> {
+            self.deps.model()
+        }
+
+        fn tools(&self) -> &Arc<crate::ToolRegistry> {
+            self.deps.tools()
+        }
+
+        fn middlewares(&self) -> &[Arc<dyn crate::Middleware>] {
+            self.deps.middlewares()
+        }
+
+        fn skills(&self) -> &Arc<crate::skills::Skills> {
+            self.deps.skills()
         }
 
         async fn forward(
@@ -1451,8 +1463,13 @@ mod tests {
     #[tokio::test]
     async fn thread_uses_custom_forward_from_agent_loop_factory() {
         let model: Arc<dyn Llm> = Arc::new(MockLlm);
-        let loop_with_policy = AgentLoop::new(model.clone(), test_tools())
-            .with_agent_factory(|deps, _| Box::new(ThreadPolicy { deps }));
+        let loop_with_policy = AgentLoop::new(model.clone(), test_tools()).with_agent_factory(
+            |model, tools, middlewares, skills, _| {
+                Box::new(ThreadPolicy {
+                    deps: ReactAgent::new(model, tools, middlewares, skills),
+                })
+            },
+        );
         let (_thread, handle) = TapestryThread::builder(model, test_tools())
             .agent_loop(loop_with_policy)
             .spawn();
@@ -1916,7 +1933,7 @@ mod tests {
         let events = c.turn("again", None).await;
         assert!(matches!(events.last().unwrap().msg, EventMsg::Error(_)));
     }
-    use crate::engine::{AgentEngine, AgentEngineBuilder, EngineConfig};
+    use crate::engine::{AgentEngine, AgentEngineBuilder, AgentProfile, EngineConfig};
 
     /// Starts an engine-backed thread and returns a [`Client`] for it.
     async fn engine_client(
@@ -1931,7 +1948,7 @@ mod tests {
     async fn engine_overrides_model_set_by_thread_updatesettings() {
         let engine = AgentEngineBuilder::new(Arc::new(PromptEcho))
             .config(EngineConfig {
-                defaults: ThreadSettings {
+                defaults: AgentProfile {
                     system_prompt: Some("A".into()),
                     model: Some("engine-model".into()),
                     ..Default::default()
@@ -1963,7 +1980,7 @@ mod tests {
     async fn engine_hot_reload_takes_effect_only_from_the_next_turn() {
         let engine = AgentEngineBuilder::new(Arc::new(PromptEcho))
             .config(EngineConfig {
-                defaults: ThreadSettings {
+                defaults: AgentProfile {
                     system_prompt: Some("A".into()),
                     model: Some("m".into()),
                     ..Default::default()
@@ -1983,7 +2000,7 @@ mod tests {
 
         engine
             .update_config(EngineConfig {
-                defaults: ThreadSettings {
+                defaults: AgentProfile {
                     system_prompt: Some("C".into()),
                     model: Some("m".into()),
                     ..Default::default()
@@ -2068,11 +2085,20 @@ mod tests {
 
     #[tokio::test]
     async fn custom_agent_kind_drives_the_turn_through_a_profile() {
-        struct PlannerAgent(AgentDeps);
+        struct PlannerAgent(ReactAgent);
         #[async_trait::async_trait]
         impl Agent for PlannerAgent {
-            fn deps(&self) -> &AgentDeps {
-                &self.0
+            fn model(&self) -> &Arc<dyn Llm> {
+                self.0.model()
+            }
+            fn tools(&self) -> &Arc<crate::ToolRegistry> {
+                self.0.tools()
+            }
+            fn middlewares(&self) -> &[Arc<dyn crate::Middleware>] {
+                self.0.middlewares()
+            }
+            fn skills(&self) -> &Arc<crate::skills::Skills> {
+                self.0.skills()
             }
             async fn forward(
                 &mut self,
@@ -2109,7 +2135,14 @@ mod tests {
             },
         );
         let engine = AgentEngineBuilder::new(Arc::new(MockLlm))
-            .agent_kind("planner", |deps, _config| Box::new(PlannerAgent(deps)))
+            .agent_kind("planner", |model, tools, middlewares, skills, _| {
+                Box::new(PlannerAgent(ReactAgent::new(
+                    model,
+                    tools,
+                    middlewares,
+                    skills,
+                )))
+            })
             .config(EngineConfig {
                 agents,
                 ..Default::default()

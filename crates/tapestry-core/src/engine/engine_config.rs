@@ -1,46 +1,80 @@
-//! Process-level engine configuration: global defaults, tool lists and
-//! per-name agent profiles.
+//! Process-level engine configuration: default agent profile, global
+//! tool/skill filters and per-name agent profiles.
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use tapestry_protocol::ThreadSettings;
+use tapestry_protocol::{MemoryCompression, ThreadSettings};
 
 use crate::error::CoreError;
 
-use super::tool_filter::ToolFilter;
+use super::tool_filter::{SkillFilter, ToolFilter};
 
-/// Process-level configuration for an [`super::AgentEngine`]: global default
-/// settings, the global tool allow/deny lists, and named agent profiles.
-/// Deserializable from YAML; every field defaults to empty/absent.
+/// Process-level configuration for an [`super::AgentEngine`]: the default
+/// agent profile (which also carries the global tool/skill filters), and
+/// named agent profiles. Deserializable from YAML; every field defaults to empty/absent.
+///
+/// Precedence, outer over inner: selected profile > `defaults` > thread
+/// `UpdateSettings` > built-in values. Settings fields are overridden layer by
+/// layer; `tool_filters`/`skill_filters` instead accumulate across the
+/// `defaults` and profile layers (allow lists unioned, deny lists unioned).
 #[derive(Debug, Deserialize, Default, Clone, PartialEq)]
 pub struct EngineConfig {
+    /// Base profile; a named profile's set fields override it.
     #[serde(default)]
-    pub defaults: ThreadSettings,
-    #[serde(default)]
-    pub tools: ToolFilter,
+    pub defaults: AgentProfile,
     #[serde(default)]
     pub agents: BTreeMap<String, AgentProfile>,
 }
 
 /// A named agent configuration: which agent implementation drives its turns,
-/// its own settings overrides, and the tool/skill subsets it selects from the
-/// engine's shared resource pool.
+/// its turn settings, and the tool/skill filters it applies to the engine's
+/// shared resource pool. Every field is optional; an unset field falls back
+/// to [`EngineConfig::defaults`], then to built-in values.
 #[derive(Debug, Deserialize, Default, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct AgentProfile {
     /// Name of a registered agent implementation; defaults to `"react"`.
     #[serde(default)]
     pub kind: Option<String>,
-    #[serde(default, flatten)]
-    pub settings: ThreadSettings,
-    /// Tool name patterns (same `*` syntax as [`ToolFilter`]) selected from
-    /// the globally-filtered pool. `None` means every globally-allowed tool.
     #[serde(default)]
-    pub tools: Option<Vec<String>>,
-    /// Skill names selected from the pool. `None` means every skill; `Some(empty)`
-    /// means none.
+    pub model: Option<String>,
     #[serde(default)]
-    pub skills: Option<Vec<String>>,
+    pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub max_tool_iterations: Option<u32>,
+    #[serde(default)]
+    pub agent_name: Option<String>,
+    #[serde(default)]
+    pub include_time_context: Option<bool>,
+    #[serde(default)]
+    pub memory_compression: Option<MemoryCompression>,
+    #[serde(default)]
+    pub personal_memory: Option<bool>,
+    /// Merged with `EngineConfig::defaults.tool_filters`:
+    /// allow lists and deny lists are each unioned, deny wins,
+    /// and an empty combined allow list allows everything. To select nothing,
+    /// use `deny: ["*"]`.
+    #[serde(default)]
+    pub tool_filters: ToolFilter,
+    /// Same semantics as `tool_filters`, matched against skill names.
+    #[serde(default)]
+    pub skill_filters: SkillFilter,
+}
+
+impl AgentProfile {
+    /// The turn settings carried by this profile, as a partial update.
+    pub(crate) fn settings(&self) -> ThreadSettings {
+        ThreadSettings {
+            model: self.model.clone(),
+            system_prompt: self.system_prompt.clone(),
+            max_tool_iterations: self.max_tool_iterations,
+            agent_name: self.agent_name.clone(),
+            include_time_context: self.include_time_context,
+            memory_compression: self.memory_compression,
+            personal_memory: self.personal_memory,
+        }
+    }
 }
 
 impl EngineConfig {
@@ -61,7 +95,6 @@ impl EngineConfig {
         }
         for (name, profile) in &self.agents {
             if profile
-                .settings
                 .memory_compression
                 .is_some_and(|policy| !policy.is_valid())
             {
@@ -90,15 +123,19 @@ mod tests {
 defaults:
   system_prompt: "You are a helpful assistant."
   max_tool_iterations: 4
-tools:
-  allow: ["read_file", "shell"]
-  deny: ["mcp__github__*"]
+  tool_filters:
+    allow: ["read_file", "shell"]
+    deny: ["mcp__github__*"]
+  skill_filters:
+    deny: ["internal-*"]
 agents:
   coder:
     kind: react
     system_prompt: "You write code."
-    tools: ["read_file", "write_file"]
-    skills: ["review"]
+    tool_filters:
+      allow: ["read_file", "write_file"]
+    skill_filters:
+      allow: ["review"]
 "#;
         let config: EngineConfig = serde_yaml_ng::from_str(yaml).unwrap();
         assert_eq!(
@@ -106,19 +143,17 @@ agents:
             Some("You are a helpful assistant.")
         );
         assert_eq!(config.defaults.max_tool_iterations, Some(4));
-        assert_eq!(config.tools.allow, vec!["read_file", "shell"]);
-        assert_eq!(config.tools.deny, vec!["mcp__github__*"]);
+        assert_eq!(
+            config.defaults.tool_filters.allow,
+            vec!["read_file", "shell"]
+        );
+        assert_eq!(config.defaults.tool_filters.deny, vec!["mcp__github__*"]);
         let coder = &config.agents["coder"];
         assert_eq!(coder.kind.as_deref(), Some("react"));
-        assert_eq!(
-            coder.settings.system_prompt.as_deref(),
-            Some("You write code.")
-        );
-        assert_eq!(
-            coder.tools,
-            Some(vec!["read_file".to_owned(), "write_file".to_owned()])
-        );
-        assert_eq!(coder.skills, Some(vec!["review".to_owned()]));
+        assert_eq!(coder.system_prompt.as_deref(), Some("You write code."));
+        assert_eq!(coder.tool_filters.allow, vec!["read_file", "write_file"]);
+        assert_eq!(config.defaults.skill_filters.deny, vec!["internal-*"]);
+        assert_eq!(coder.skill_filters.allow, vec!["review"]);
     }
 
     #[test]
@@ -126,13 +161,14 @@ agents:
         let config: EngineConfig = serde_yaml_ng::from_str("").unwrap();
         assert_eq!(config, EngineConfig::default());
         assert!(config.agents.is_empty());
-        assert!(config.tools.allow.is_empty());
+        assert!(config.defaults.tool_filters.allow.is_empty());
+        assert!(config.defaults.skill_filters.allow.is_empty());
     }
 
     #[test]
     fn validate_rejects_invalid_memory_compression() {
         let config = EngineConfig {
-            defaults: ThreadSettings {
+            defaults: AgentProfile {
                 memory_compression: Some(tapestry_protocol::MemoryCompression {
                     mode: tapestry_protocol::MemoryCompressionMode::Truncate,
                     trigger_bytes: 10,
@@ -143,6 +179,12 @@ agents:
             ..Default::default()
         };
         assert!(config.validate(&["react"]).is_err());
+    }
+
+    #[test]
+    fn unknown_profile_field_is_rejected() {
+        let yaml = "agents:\n  coder:\n    system_promt: typo\n";
+        assert!(serde_yaml_ng::from_str::<EngineConfig>(yaml).is_err());
     }
 
     #[test]

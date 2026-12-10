@@ -6,10 +6,9 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::sync::Arc;
 use tapestry_core::{
-    AgentProfile, FileSkill, GenaiProviderConfig, ReadFileTool, ShellTool, Skill, Tool,
+    AgentProfile, FileSkill, GenaiProviderConfig, ReadFileTool, ShellTool, Skill, Tool, ToolFilter,
     WriteFileTool, LOAD_SKILL_TOOL_NAME,
 };
-use tapestry_protocol::ThreadSettings;
 use url::Url;
 
 #[derive(Deserialize)]
@@ -50,18 +49,25 @@ impl AgentConfig {
     }
 
     /// Maps this agent to an [`AgentProfile`]: `system_prompt` becomes the
-    /// profile's settings override, and `allow_tools` becomes its tool name
-    /// subset. `load_skill` is a framework tool and is never filtered by this
+    /// profile's prompt, and `allow_tools` becomes its tool allow list (an
+    /// empty list denies every tool). `load_skill` is a framework tool and is never filtered by this
     /// subset; any configured skill directory is always reachable through it.
     pub(crate) fn profile(&self) -> AgentProfile {
         AgentProfile {
             kind: None,
-            settings: ThreadSettings {
-                system_prompt: Some(self.system_prompt.clone()),
-                ..Default::default()
+            system_prompt: Some(self.system_prompt.clone()),
+            tool_filters: if self.allow_tools.is_empty() {
+                ToolFilter {
+                    allow: Vec::new(),
+                    deny: vec!["*".to_owned()],
+                }
+            } else {
+                ToolFilter {
+                    allow: self.allow_tools.clone(),
+                    deny: Vec::new(),
+                }
             },
-            tools: Some(self.allow_tools.clone()),
-            skills: None,
+            ..Default::default()
         }
     }
 
@@ -236,8 +242,18 @@ mod tests {
             .unwrap();
             let agent = load_agent(cwd.path(), None, "reviewer").unwrap();
             assert_eq!(
-                agent.profile().tools,
-                Some(expected.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+                {
+                    let f = agent.profile().tool_filters;
+                    (f.allow, f.deny)
+                },
+                (
+                    expected.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                    if expected.is_empty() {
+                        vec!["*".to_owned()]
+                    } else {
+                        Vec::new()
+                    }
+                )
             );
         }
     }

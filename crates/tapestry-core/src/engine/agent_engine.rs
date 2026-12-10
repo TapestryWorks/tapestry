@@ -10,7 +10,7 @@ use arc_swap::ArcSwap;
 use tapestry_protocol::{ThreadSettings, TurnId};
 
 use crate::agent::agent_loop::drive_turn;
-use crate::agent::{Agent, AgentDeps, AgentFactory, ReactAgent};
+use crate::agent::{Agent, AgentFactory, ReactAgent};
 use crate::clock::Clock;
 use crate::config::ThreadConfig;
 use crate::error::CoreError;
@@ -24,8 +24,9 @@ use crate::skills::{Skill, Skills, LOAD_SKILL_TOOL_NAME};
 use crate::telemetry::TraceReporter;
 use crate::tool::{Tool, ToolRegistry};
 
+#[cfg(test)]
+use super::engine_config::AgentProfile;
 use super::engine_config::EngineConfig;
-use super::tool_filter;
 
 /// Tool names reserved for the framework. Normal tools MUST NOT use these
 /// names; each appears only when its own functional condition is met (a
@@ -41,12 +42,15 @@ pub const FRAMEWORK_TOOL_NAMES: &[&str] = &[
 /// select one.
 pub const REACT_AGENT_KIND: &str = "react";
 
-/// Resources resolved for one turn: the effective config, the agent
-/// dependencies (model, filtered tools, skill subset, middleware) and the
+/// Resources resolved for one turn: the effective config, the model,
+/// filtered tools, skill subset and middleware and the
 /// agent factory that should drive it.
 pub struct TurnResources {
     pub config: ThreadConfig,
-    pub deps: AgentDeps,
+    pub model: Arc<dyn Llm>,
+    pub tools: Arc<ToolRegistry>,
+    pub middlewares: Vec<Arc<dyn Middleware>>,
+    pub skills: Arc<Skills>,
     pub factory: AgentFactory,
 }
 
@@ -124,45 +128,38 @@ impl AgentEngine {
 
         let mut config = ThreadConfig::default();
         config.apply_settings(thread_settings);
-        config.apply_settings(&snapshot.defaults);
+        config.apply_settings(&snapshot.defaults.settings());
         if let Some(profile) = profile {
-            config.apply_settings(&profile.settings);
+            config.apply_settings(&profile.settings());
         }
 
-        let global_filter = &snapshot.tools;
-        let profile_tools = profile.and_then(|p| p.tools.as_ref());
+        let defaults = &snapshot.defaults;
+        // Allow and deny lists accumulate across layers (defaults, profile).
+        let mut tool_filter = defaults.tool_filters.clone();
+        let mut skill_filter = defaults.skill_filters.clone();
+        if let Some(profile) = profile {
+            tool_filter = tool_filter.merged(&profile.tool_filters);
+            skill_filter = skill_filter.merged(&profile.skill_filters);
+        }
         let mut registry = ToolRegistry::new();
         for name in self.tool_names() {
-            if !global_filter.allows(&name) {
+            if !tool_filter.allows(&name) {
                 continue;
-            }
-            // Unlike the global allow/deny lists, an explicit but empty
-            // profile tool subset selects nothing, distinct from `None`
-            // (no subset specified, i.e. use the whole globally-allowed pool).
-            if let Some(patterns) = profile_tools {
-                if !tool_filter::matches_any(patterns, &name) {
-                    continue;
-                }
             }
             if let Some(tool) = self.tools.get(&name) {
                 registry.register(tool);
             }
         }
 
-        let skills = match profile.and_then(|p| p.skills.as_ref()) {
-            Some(names) => Arc::new(self.skills.subset(names)),
-            None => self.skills.clone(),
-        };
+        let skills = Arc::new(self.skills.filtered(|name| skill_filter.allows(name)));
 
-        let mut deps = AgentDeps::new(self.llm.clone(), Arc::new(registry))
-            .with_middlewares(self.middlewares.clone());
         if let Some(tool) = skills.load_skill_tool() {
-            deps.register_tool(tool);
+            registry.register(tool);
         }
-        deps.set_skills(skills);
 
         let kind = profile
             .and_then(|p| p.kind.as_deref())
+            .or(defaults.kind.as_deref())
             .unwrap_or(REACT_AGENT_KIND);
         let factory = self.agent_kinds.get(kind).cloned().ok_or_else(|| {
             CoreError::InvalidInput(format!("unknown agent implementation `{kind}`"))
@@ -170,7 +167,10 @@ impl AgentEngine {
 
         Ok(TurnResources {
             config,
-            deps,
+            model: self.llm.clone(),
+            tools: Arc::new(registry),
+            middlewares: self.middlewares.clone(),
+            skills,
             factory,
         })
     }
@@ -226,7 +226,10 @@ impl AgentEngine {
             content,
             name,
             &resources.config,
-            resources.deps,
+            resources.model,
+            resources.tools,
+            resources.middlewares,
+            resources.skills,
             &resources.factory,
             clock,
             self.history_recall,
@@ -259,9 +262,11 @@ impl AgentEngineBuilder {
         let mut agent_kinds: BTreeMap<String, AgentFactory> = BTreeMap::new();
         agent_kinds.insert(
             REACT_AGENT_KIND.to_owned(),
-            Arc::new(|deps, config: &ThreadConfig| {
-                Box::new(ReactAgent::new(deps, config.max_tool_iterations)) as Box<dyn Agent>
-            }),
+            Arc::new(
+                |model, tools, middlewares, skills, _config: &ThreadConfig| {
+                    Box::new(ReactAgent::new(model, tools, middlewares, skills)) as Box<dyn Agent>
+                },
+            ),
         );
         Self {
             llm,
@@ -306,7 +311,16 @@ impl AgentEngineBuilder {
     pub fn agent_kind(
         mut self,
         name: impl Into<String>,
-        factory: impl Fn(AgentDeps, &ThreadConfig) -> Box<dyn Agent> + Send + Sync + 'static,
+        factory: impl Fn(
+                Arc<dyn Llm>,
+                Arc<ToolRegistry>,
+                Vec<Arc<dyn Middleware>>,
+                Arc<Skills>,
+                &ThreadConfig,
+            ) -> Box<dyn Agent>
+            + Send
+            + Sync
+            + 'static,
     ) -> Self {
         self.agent_kinds.insert(name.into(), Arc::new(factory));
         self
@@ -396,7 +410,7 @@ mod tests {
     use async_trait::async_trait;
     use tapestry_protocol::{ToolCall, ToolResult, ToolSpec};
 
-    use super::tool_filter::ToolFilter;
+    use super::super::tool_filter::ToolFilter;
     use super::*;
     use crate::model::MockLlm;
 
@@ -469,15 +483,15 @@ mod tests {
             .unwrap();
         let a = engine.resolve(None, &ThreadSettings::default()).unwrap();
         let b = engine.resolve(None, &ThreadSettings::default()).unwrap();
-        assert_eq!(a.deps.tools().specs(), b.deps.tools().specs());
-        assert!(Arc::ptr_eq(a.deps.model(), b.deps.model()));
+        assert_eq!(a.tools.specs(), b.tools.specs());
+        assert!(Arc::ptr_eq(&a.model, &b.model));
     }
 
     #[tokio::test]
     async fn engine_defaults_override_thread_settings() {
         let engine = AgentEngineBuilder::new(llm())
             .config(EngineConfig {
-                defaults: ThreadSettings {
+                defaults: AgentProfile {
                     system_prompt: Some("A".into()),
                     ..Default::default()
                 },
@@ -518,22 +532,18 @@ mod tests {
         let mut agents = BTreeMap::new();
         agents.insert(
             "coder".to_owned(),
-            super::super::engine_config::AgentProfile {
-                settings: ThreadSettings {
-                    model: Some("m2".into()),
-                    ..Default::default()
-                },
+            AgentProfile {
+                model: Some("m2".into()),
                 ..Default::default()
             },
         );
         let engine = AgentEngineBuilder::new(llm())
             .config(EngineConfig {
-                defaults: ThreadSettings {
+                defaults: AgentProfile {
                     model: Some("m1".into()),
                     ..Default::default()
                 },
                 agents,
-                ..Default::default()
             })
             .build()
             .await
@@ -545,14 +555,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn global_deny_list_hides_tools_even_without_a_profile() {
+    async fn defaults_deny_list_hides_tools_even_without_a_profile() {
         let engine = AgentEngineBuilder::new(llm())
             .tool(Arc::new(NamedTool("shell")))
             .tool(Arc::new(NamedTool("read_file")))
             .config(EngineConfig {
-                tools: ToolFilter {
-                    allow: vec!["*".into()],
-                    deny: vec!["shell".into()],
+                defaults: AgentProfile {
+                    tool_filters: ToolFilter {
+                        allow: vec!["*".into()],
+                        deny: vec!["shell".into()],
+                    },
+                    ..Default::default()
                 },
                 ..Default::default()
             })
@@ -560,35 +573,34 @@ mod tests {
             .await
             .unwrap();
         let resolved = engine.resolve(None, &ThreadSettings::default()).unwrap();
-        let names: Vec<_> = resolved
-            .deps
-            .tools()
-            .specs()
-            .into_iter()
-            .map(|s| s.name)
-            .collect();
+        let names: Vec<_> = resolved.tools.specs().into_iter().map(|s| s.name).collect();
         assert_eq!(names, vec!["read_file".to_owned()]);
     }
 
     #[tokio::test]
-    async fn profile_cannot_cross_the_global_deny_list() {
+    async fn profile_cannot_cross_the_defaults_deny_list() {
         let mut agents = BTreeMap::new();
         agents.insert(
             "coder".to_owned(),
-            super::super::engine_config::AgentProfile {
-                tools: Some(vec!["shell".into()]),
+            AgentProfile {
+                tool_filters: ToolFilter {
+                    allow: vec!["shell".into()],
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         );
         let engine = AgentEngineBuilder::new(llm())
             .tool(Arc::new(NamedTool("shell")))
             .config(EngineConfig {
-                tools: ToolFilter {
-                    deny: vec!["shell".into()],
+                defaults: AgentProfile {
+                    tool_filters: ToolFilter {
+                        deny: vec!["shell".into()],
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 agents,
-                ..Default::default()
             })
             .build()
             .await
@@ -596,19 +608,21 @@ mod tests {
         let resolved = engine
             .resolve(Some("coder"), &ThreadSettings::default())
             .unwrap();
-        assert!(resolved.deps.tools().specs().is_empty());
+        assert!(resolved.tools.specs().is_empty());
     }
 
     #[tokio::test]
-    async fn an_explicit_empty_profile_tool_subset_selects_nothing() {
-        // Distinct from `tools: None` (no subset specified, use the whole
-        // globally-allowed pool): `Some(vec![])` is an explicit "select
-        // nothing", not the global allow-list's "empty means allow all".
+    async fn a_profile_deny_all_tool_filter_selects_nothing() {
+        // `tool_filters: None` keeps the whole globally-allowed pool, while
+        // `deny: ["*"]` is the explicit "select nothing".
         let mut agents = BTreeMap::new();
         agents.insert(
             "muted".to_owned(),
-            super::super::engine_config::AgentProfile {
-                tools: Some(Vec::new()),
+            AgentProfile {
+                tool_filters: ToolFilter {
+                    deny: vec!["*".into()],
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         );
@@ -624,11 +638,11 @@ mod tests {
         let resolved = engine
             .resolve(Some("muted"), &ThreadSettings::default())
             .unwrap();
-        assert!(resolved.deps.tools().specs().is_empty());
+        assert!(resolved.tools.specs().is_empty());
 
-        // Meanwhile, no profile at all (or `tools: None`) keeps the full pool.
+        // Meanwhile, no profile at all (or `tool_filters: None`) keeps the full pool.
         let resolved = engine.resolve(None, &ThreadSettings::default()).unwrap();
-        assert_eq!(resolved.deps.tools().specs().len(), 1);
+        assert_eq!(resolved.tools.specs().len(), 1);
     }
 
     #[tokio::test]
@@ -636,8 +650,11 @@ mod tests {
         let engine = AgentEngineBuilder::new(llm())
             .skill(Arc::new(NamedSkill("demo")))
             .config(EngineConfig {
-                tools: ToolFilter {
-                    allow: vec!["read_file".into()],
+                defaults: AgentProfile {
+                    tool_filters: ToolFilter {
+                        allow: vec!["read_file".into()],
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 ..Default::default()
@@ -646,7 +663,7 @@ mod tests {
             .await
             .unwrap();
         let resolved = engine.resolve(None, &ThreadSettings::default()).unwrap();
-        assert!(resolved.deps.skills().catalog().is_some());
+        assert!(resolved.skills.catalog().is_some());
     }
 
     #[tokio::test]
@@ -654,8 +671,11 @@ mod tests {
         let mut agents = BTreeMap::new();
         agents.insert(
             "coder".to_owned(),
-            super::super::engine_config::AgentProfile {
-                skills: Some(vec!["a".into()]),
+            AgentProfile {
+                skill_filters: ToolFilter {
+                    allow: vec!["a".into()],
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         );
@@ -672,19 +692,19 @@ mod tests {
         let resolved = engine
             .resolve(Some("coder"), &ThreadSettings::default())
             .unwrap();
-        assert_eq!(
-            resolved.deps.skills().names().collect::<Vec<_>>(),
-            vec!["a"]
-        );
+        assert_eq!(resolved.skills.names().collect::<Vec<_>>(), vec!["a"]);
     }
 
     #[tokio::test]
-    async fn empty_profile_skill_list_disables_load_skill() {
+    async fn deny_all_profile_skill_filter_disables_load_skill() {
         let mut agents = BTreeMap::new();
         agents.insert(
             "coder".to_owned(),
-            super::super::engine_config::AgentProfile {
-                skills: Some(Vec::new()),
+            AgentProfile {
+                skill_filters: ToolFilter {
+                    deny: vec!["*".into()],
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         );
@@ -700,21 +720,100 @@ mod tests {
         let resolved = engine
             .resolve(Some("coder"), &ThreadSettings::default())
             .unwrap();
-        assert!(resolved.deps.skills().is_empty());
+        assert!(resolved.skills.is_empty());
         assert!(!resolved
-            .deps
-            .tools()
+            .tools
             .specs()
             .iter()
             .any(|s| s.name == LOAD_SKILL_TOOL_NAME));
     }
 
-    struct PlannerAgent(AgentDeps);
+    #[tokio::test]
+    async fn filters_union_allow_and_deny_lists_across_layers() {
+        let mut agents = BTreeMap::new();
+        agents.insert(
+            "coder".to_owned(),
+            AgentProfile {
+                tool_filters: ToolFilter {
+                    allow: vec!["read_file".into()],
+                    deny: vec!["write_file".into()],
+                },
+                skill_filters: ToolFilter {
+                    allow: vec!["b".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let engine = AgentEngineBuilder::new(llm())
+            .tool(Arc::new(NamedTool("shell")))
+            .tool(Arc::new(NamedTool("read_file")))
+            .tool(Arc::new(NamedTool("write_file")))
+            .tool(Arc::new(NamedTool("other")))
+            .skill(Arc::new(NamedSkill("a")))
+            .skill(Arc::new(NamedSkill("b")))
+            .skill(Arc::new(NamedSkill("c")))
+            .config(EngineConfig {
+                defaults: AgentProfile {
+                    tool_filters: ToolFilter {
+                        allow: vec!["write_file".into(), "shell".into(), "other".into()],
+                        deny: vec!["shell".into()],
+                    },
+                    skill_filters: ToolFilter {
+                        allow: vec!["a".into(), "c".into()],
+                        deny: vec!["c".into()],
+                    },
+                    ..Default::default()
+                },
+                agents,
+            })
+            .build()
+            .await
+            .unwrap();
+
+        let names = |resolved: &TurnResources| -> Vec<String> {
+            let mut names: Vec<_> = resolved
+                .tools
+                .specs()
+                .into_iter()
+                .map(|s| s.name)
+                .filter(|n| n != LOAD_SKILL_TOOL_NAME)
+                .collect();
+            names.sort();
+            names
+        };
+
+        // Defaults: allow = other, write_file, shell; deny = shell.
+        let resolved = engine.resolve(None, &ThreadSettings::default()).unwrap();
+        assert_eq!(names(&resolved), vec!["other", "write_file"]);
+        assert_eq!(resolved.skills.names().collect::<Vec<_>>(), vec!["a"]);
+
+        // Profile adds read_file/b to the allow lists and write_file to deny.
+        let resolved = engine
+            .resolve(Some("coder"), &ThreadSettings::default())
+            .unwrap();
+        assert_eq!(names(&resolved), vec!["other", "read_file"]);
+        assert_eq!(resolved.skills.names().collect::<Vec<_>>(), vec!["a", "b"]);
+    }
+
+    struct PlannerAgent(ReactAgent);
 
     #[async_trait]
     impl Agent for PlannerAgent {
-        fn deps(&self) -> &AgentDeps {
-            &self.0
+        fn model(&self) -> &Arc<dyn crate::Llm> {
+            self.0.model()
+        }
+
+        fn tools(&self) -> &Arc<crate::ToolRegistry> {
+            self.0.tools()
+        }
+
+        fn middlewares(&self) -> &[Arc<dyn crate::Middleware>] {
+            self.0.middlewares()
+        }
+
+        fn skills(&self) -> &Arc<crate::skills::Skills> {
+            self.0.skills()
         }
 
         async fn forward(
@@ -739,7 +838,14 @@ mod tests {
             },
         );
         let engine = AgentEngineBuilder::new(llm())
-            .agent_kind("planner", |deps, _config| Box::new(PlannerAgent(deps)))
+            .agent_kind("planner", |model, tools, middlewares, skills, _| {
+                Box::new(PlannerAgent(ReactAgent::new(
+                    model,
+                    tools,
+                    middlewares,
+                    skills,
+                )))
+            })
             .config(EngineConfig {
                 agents,
                 ..Default::default()
@@ -757,7 +863,13 @@ mod tests {
             Arc::new(crate::clock::SystemClock),
             tapestry_protocol::ThreadId::new(),
         );
-        let mut agent = (resolved.factory)(resolved.deps, &resolved.config);
+        let mut agent = (resolved.factory)(
+            resolved.model,
+            resolved.tools,
+            resolved.middlewares,
+            resolved.skills,
+            &resolved.config,
+        );
         let mut ctx =
             crate::agent::TurnContext::new(&mut recorder, &resolved.config, TurnId::new());
         let outcome = agent.forward(&mut ctx).await.unwrap();
@@ -775,7 +887,7 @@ mod tests {
     async fn update_config_rejects_unknown_agent_kind_and_keeps_the_previous_config() {
         let engine = AgentEngineBuilder::new(llm())
             .config(EngineConfig {
-                defaults: ThreadSettings {
+                defaults: AgentProfile {
                     system_prompt: Some("A".into()),
                     ..Default::default()
                 },
@@ -810,7 +922,7 @@ mod tests {
 
         engine
             .update_config(EngineConfig {
-                defaults: ThreadSettings {
+                defaults: AgentProfile {
                     system_prompt: Some("C".into()),
                     ..Default::default()
                 },

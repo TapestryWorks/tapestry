@@ -3,7 +3,7 @@ use std::{net::SocketAddr, sync::Arc};
 use anyhow::{ensure, Context, Result};
 use clap::Parser;
 use tapestry_core::{
-    AgentEngine, EngineConfig, GenaiProviderConfig, Llm, MockLlm, OpenAiChatModel,
+    AgentEngine, AgentProfile, EngineConfig, GenaiProviderConfig, Llm, MockLlm, OpenAiChatModel,
 };
 use tapestry_protocol::ThreadSettings;
 use tapestry_server::{router_with_agent_store, Protocol, ServerConfig};
@@ -99,7 +99,7 @@ async fn main() -> Result<()> {
     };
     let engine = AgentEngine::builder(model)
         .config(EngineConfig {
-            defaults: ThreadSettings {
+            defaults: AgentProfile {
                 model: Some(if args.mock {
                     "mock-model".into()
                 } else {

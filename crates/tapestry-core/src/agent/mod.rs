@@ -6,7 +6,7 @@ pub mod react_agent;
 
 pub use agent_loop::AgentLoop;
 pub use agent_trait::{
-    Agent, AgentDeps, AgentFactory, ReasoningOutput, StepOutput, StreamedMessage, TurnContext,
-    TurnOutcome, TurnStep,
+    Agent, AgentFactory, ReasoningOutput, StepOutput, StreamedMessage, TurnContext, TurnOutcome,
+    TurnStep,
 };
 pub use react_agent::ReactAgent;
