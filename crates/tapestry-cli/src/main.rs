@@ -8,10 +8,11 @@ use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use tapestry_adapter_cli::{CliEventAdapter, CliOutput};
 use tapestry_core::{
-    AgentEngine, AgentProfile, EngineConfig, EventSubscription, GenaiProviderConfig,
-    MemoryCompression, MemoryCompressionMode, OpenAiChatModel, TraceDestination, TraceReporter,
+    AgentEngine, AgentProfile, EngineConfig, EventStore, EventSubscription, GenaiProviderConfig,
+    InMemoryEventStore, MemoryCompression, MemoryCompressionMode, OpenAiChatModel,
+    TraceDestination, TraceReporter, TurnRequest,
 };
-use tapestry_protocol::{Command, EventAdapter, EventMsg, SessionSettings, SubmissionId};
+use tapestry_protocol::{EventAdapter, EventMsg, SessionId, SessionSettings, SubmissionId};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -218,40 +219,52 @@ async fn run_session(
         engine_builder = engine_builder.trace_reporter(reporter.clone());
     }
     let engine = engine_builder.build().await.context("build agent engine")?;
-    let builder = engine
-        .session_builder(profile_name.as_deref())
-        .context("start session from agent engine")?;
-    let (session, handle) = builder.spawn();
+    let store: Arc<dyn EventStore> = Arc::new(InMemoryEventStore::new());
+    let mut session_id: Option<SessionId> = None;
     let result = async {
-        let mut events = handle.subscribe(0).await?;
         let mut adapter = CliEventAdapter::new();
-
-        let configure_id = handle.submit(Command::UpdateSettings { settings }).await?;
-        let configured =
-            print_events(&mut events, &mut adapter, configure_id, output.stdout).await?;
-        if let Some(error) = submission_error(&configured) {
-            return Err(error);
-        }
-        ensure!(
-            matches!(configured, EventMsg::SessionConfigured(_)),
-            "agent did not acknowledge configuration"
-        );
 
         for prompt in prompts {
             let prompt = prompt.context("read prompt")?;
             if prompt.trim().is_empty() {
                 continue;
             }
-            let submission = handle
-                .submit(Command::StartTurn {
-                    content: prompt,
-                    name: None,
-                    turn_id: None,
-                })
-                .await?;
-            let outcome =
-                print_events(&mut events, &mut adapter, submission, output.stdout).await?;
+            let mut request = TurnRequest::new(prompt, store.clone());
+            request.session_id = session_id;
+            request.profile = profile_name.clone();
+            request.settings = settings.clone();
+            let mut execution = engine
+                .start_turn(request)
+                .await
+                .context("start engine turn")?;
+            session_id = Some(execution.session_id);
+
+            let configuration_submission_id = execution.configuration_submission_id;
+            let submission_id = execution.submission_id;
+            let configured = print_events(
+                execution.events(),
+                &mut adapter,
+                configuration_submission_id,
+                output.stdout,
+            )
+            .await?;
+            ensure!(
+                matches!(configured, EventMsg::SessionConfigured(_)),
+                "agent did not acknowledge configuration"
+            );
+
+            let outcome = print_events(
+                execution.events(),
+                &mut adapter,
+                submission_id,
+                output.stdout,
+            )
+            .await?;
+            let completion = execution.wait().await;
             if let Some(error) = submission_error(&outcome) {
+                if completion.is_ok() {
+                    return Err(error);
+                }
                 let Some(diagnostics) = output.turn_errors.as_deref_mut() else {
                     return Err(error);
                 };
@@ -259,6 +272,7 @@ async fn run_session(
                 diagnostics.flush().context("flush turn error")?;
                 continue;
             }
+            completion.context("wait for engine turn completion")?;
             ensure!(
                 matches!(outcome, EventMsg::TurnComplete(_)),
                 "agent did not complete the turn"
@@ -269,10 +283,7 @@ async fn run_session(
     .await;
 
     if let Some(reporter) = reporter {
-        drop(handle);
-        let worker_result = session.join().await;
         reporter.flush().await;
-        worker_result.context("wait for agent trace submission")?;
     }
     result
 }

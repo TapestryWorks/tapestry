@@ -279,18 +279,23 @@ impl Llm for FailingModel {
 #[tokio::test]
 async fn failed_turns_close_the_stream_with_a_terminal_event() {
     let app = with_model(vec![Protocol::Msg, Protocol::A2a], Arc::new(FailingModel)).await;
-    let native = app
-        .clone()
-        .oneshot(post_msg(
-            "/msg",
-            json!({"type": "start_turn", "content": "hello"}),
-        ))
-        .await
-        .unwrap();
-    let stream = body(native).await;
-    let event: Event = serde_json::from_str(sse_data(&stream).last().unwrap()).unwrap();
-    assert!(matches!(event.msg, EventMsg::Error(error) if error.message == "agent turn failed"));
-    assert!(!stream.contains(PRIVATE_PROVIDER_ERROR));
+    for _ in 0..20 {
+        let native = app
+            .clone()
+            .oneshot(post_msg(
+                "/msg",
+                json!({"type": "start_turn", "content": "hello"}),
+            ))
+            .await
+            .unwrap();
+        let stream = body(native).await;
+        let event: Event = serde_json::from_str(sse_data(&stream).last().unwrap()).unwrap();
+        assert!(matches!(
+            event.msg,
+            EventMsg::Error(error) if error.message == "agent turn failed"
+        ));
+        assert!(!stream.contains(PRIVATE_PROVIDER_ERROR));
+    }
 
     let request = post_a2a("/message:stream", a2a_message(), "1.0");
     let stream = body(app.clone().oneshot(request).await.unwrap()).await;

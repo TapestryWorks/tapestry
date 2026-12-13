@@ -6,12 +6,17 @@ A task (including the legacy `turn_id` alias) requires a session. If both
 task fields are provided, they must match. Events retain the public IDs in
 `session_id` and `turn_id`.
 
-The managed API (`SessionBuilder::prepare_session` / `start_session`) acquires
-a session execution lease before restoring the event log. The lease is held
-until the worker and any outstanding SQLite appends finish. Concurrent turns
-in the same agent session return conflict. Native SSE disconnect does not
-cancel the turn; it finishes independently and records events. A2A retains
-its existing single-turn semantics.
+`AgentEngine::start_turn(TurnRequest)` is the managed execution API. It
+acquires a namespaced session execution lease before restoring the event log
+and validating a supplied task ID. Concurrent turns for the same namespaced
+session return conflict. `EngineExecution::wait()` completes only after the
+worker exits and outstanding SQLite appends release their lease references.
+Native SSE disconnect does not cancel the turn; it finishes independently and
+records events. A2A retains its existing cancellation-on-drop semantics.
+
+Each request supplies its own settings and optional profile. The event log
+persists conversation history and event positions, not configuration; callers
+continuing a session must repeat any settings they want applied.
 
 ## Storage and deployment
 
@@ -38,9 +43,9 @@ are not automatically migrated.
 
 ## Child agents and retries
 
-Use a distinct, stable `agent_namespace` for each child sharing an EventStore.
-`TurnIdentity::start_child` requires an explicit namespace and retains the
-parent session/task IDs. `TurnContext::identity()` and
+Use a distinct, stable namespace for each child sharing an EventStore.
+`TurnIdentity::start_child` accepts the engine, store and explicit namespace,
+and retains the parent session/task IDs. `TurnContext::identity()` and
 `TurnIdentity::scope` allow explicit propagation to spawned work.
 Application code must propagate the IDs over remote transports.
 
@@ -51,6 +56,7 @@ This is at-most-once admission for recorded tasks, not exactly-once external
 tool execution, result replay, or in-flight execution checkpointing.
 
 Restoration folds persisted conversation events; it does not restore the
-old model configuration or resume an interrupted tool invocation. Low-level
-`spawn` / `resume` are caller-managed APIs; use managed sessions for
-concurrency protection. Long histories still require full replay.
+previous request configuration or resume an interrupted tool invocation.
+Session construction and worker handles are internal; clients use the engine
+for execution, replayable event access, cancellation and completion. Long
+histories still require full replay.

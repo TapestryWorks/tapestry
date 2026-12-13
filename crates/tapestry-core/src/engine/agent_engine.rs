@@ -62,11 +62,8 @@ impl AgentEngine {
         AgentEngineBuilder::new(llm)
     }
 
-    /// Minimal engine around a ready-made [`Tools`] set: default configuration,
-    /// built-in `"react"` agent, no skills, middleware or MCP servers. Backs
-    /// the infallible [`crate::TapestrySession::builder`] shortcut, so it keeps
-    /// that API's "last registration wins" semantics and skips the builder's
-    /// reserved/duplicate name checks.
+    /// Minimal engine around a ready-made [`Tools`] set for legacy unit tests.
+    #[cfg(test)]
     pub(crate) fn minimal(llm: Arc<dyn Llm>, tools: Arc<Tools>) -> Arc<Self> {
         let builder = AgentEngineBuilder::new(llm);
         Arc::new(AgentEngine {
@@ -185,7 +182,8 @@ impl AgentEngine {
     /// Build a session backed by this engine's shared resource pool,
     /// optionally scoped to one named profile. Fails if `profile` doesn't
     /// exist; `None` uses global resources and defaults only.
-    pub fn session_builder(
+    #[cfg(test)]
+    pub(crate) fn session_builder(
         self: &Arc<Self>,
         profile: Option<&str>,
     ) -> Result<crate::session::SessionBuilder, CoreError> {
@@ -209,13 +207,11 @@ impl AgentEngine {
             .collect()
     }
 
-    /// Run one turn: resolve this turn's resources once, then record the
-    /// turn prologue and drive a fresh agent built by the resolved factory.
-    /// Events are stamped with `turn_id` from here on. On error the turn
-    /// simply stops: the session boundary records the `Error`, and the history
-    /// projection repairs unanswered tool calls when it sees it.
+    /// Legacy test-only entry point. Production callers use `start_turn`,
+    /// which owns lease, replay, configuration, event access and completion.
     #[allow(clippy::too_many_arguments)]
-    pub async fn forward(
+    #[cfg(test)]
+    pub(crate) async fn forward(
         &self,
         recorder: &mut Recorder,
         turn_id: TurnId,

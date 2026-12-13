@@ -9,7 +9,7 @@ Tapestry is a composable Rust framework for building cross-platform AI agents. T
 | Crate | Codex analogue | Responsibility |
 |-------|----------------|----------------|
 | `tapestry-protocol` | `codex-protocol` | Submission Queue / Event Queue types (`Submission`, `Command`, `Event`, `EventMsg`), IDs, session settings |
-| `tapestry-core` | `codex-core` | Session lifecycle, agent loop, model client trait, tool dispatch, process-level `AgentEngine` resource pool |
+| `tapestry-core` | `codex-core` | Engine-managed request/session lifecycle, agent loop, model client trait, tool dispatch, process-level `AgentEngine` resource pool |
 | `tapestry-adapter-agui` | — | Maps Tapestry events to the AG-UI 1.0 event schema |
 | `tapestry-adapter-a2a` | — | Maps Tapestry events to the A2A 1.0 streaming response schema |
 | `tapestry-adapter-cli` | — | Filters and renders Tapestry events as human-readable command-line text (tool calls, tool results and assistant messages only) |
@@ -35,29 +35,98 @@ has a concrete benefit, such as optional dependencies or independent reuse.
 | Contracts and rules | `tapestry-protocol`, `core::projection` | Projection is a pure event fold over protocol types, with no genai, Tokio or database imports. |
 | Application and ports | `core::recorder`, `core::session`, `core::store::port` | Recording and managed-session preparation only use `EventStore`; the port does not import any backend. |
 | Adapters | `core::formatter`, `core::store::backends` | The formatter applies application history rules before mapping to provider types; stores implement the application port. |
-| Composition | `SessionBuilder`, CLI and server | Choose concrete implementations here, not inside projection or recording policy. |
+| Composition | `AgentEngine`, CLI and server | Choose concrete implementations here, not inside projection or recording policy. |
 
 `core::store` and the crate-root exports remain public facades, not dependency
 targets for persistence policy. The older formatter paths for
 `ConversationProjection` and `event_to_item` remain compatibility re-exports.
 The projection, event schema, SQLite format and runtime defaults are unchanged.
 
-Managed-session preparation owns ID validation, acquiring the lease before
-replay and checking for duplicate tasks. It returns the history, replay cursor
-and lease; the builder handles adapter composition and worker startup. The
-low-level resume path does not acquire a lease, as before.
+`AgentEngine::start_turn` is the client execution boundary. For each request it
+chooses the optional namespace, acquires the session lease before replay and
+duplicate-turn validation, restores the event projection, and subscribes from
+the replay cursor before writing new events. The engine resolves one effective
+resource snapshot for the request, records a separately correlated
+`SessionConfigured`, and then owns a temporary session/turn/agent execution.
+The returned `EngineExecution` exposes assigned identities, ordered
+replay/live events, cancellation, and a separate completion signal. Completion
+follows worker exit and release of any lease clones retained by detached writes;
+a terminal event alone does not guarantee that the session can be reused.
 
-Next: move provider and telemetry implementation details behind
-application-owned ports while retaining the existing CLI, HTTP and Rust entry
-points. Keep event order and session/lease semantics covered by the mock-turn,
-resume and cross-connection tests before moving each boundary.
+Settings and profile are request-scoped. Callers that want stable configuration
+across turns must provide it again. Reusing the same public session ID and
+event store restores history, but does not restore settings. The engine is the
+only client-facing execution entry point; internal session machinery is not
+exported as a session builder or handle API.
+
+## Architecture evolution direction
+
+Tapestry combines two complementary structures:
+
+- **Microkernel** defines module boundaries, the small set of framework-owned
+  extension points, and how the application assembles capabilities.
+- **Onion architecture** defines dependency direction inside and between those
+  boundaries: outer I/O and adapters depend inward on rules and contracts.
+
+They are orthogonal: use the microkernel to decide *what* can be extended and
+where composition happens; use the onion rule to decide *what may depend on
+what*. `AgentEngineBuilder` is the current composition root.
+
+### Participants and observers
+
+Classify a capability by whether it can affect the model's view or the primary
+event log:
+
+- **Participants** include `Llm`, `Tool`, agent strategies, middleware, skills,
+  MCP integrations and memory. They may change execution or model context and
+  therefore enter through framework-defined, typed extension points. Their
+  observable effects are recorded through core event semantics.
+- **Observers** include AG-UI/A2A/CLI adapters, tracing, metrics and
+  persistence synchronization. They consume the ordered event stream and
+  must not change model input, execution policy or the primary event log.
+  Keep these at the outside of the execution boundary.
+
+Do not let plugins depend directly on one another. A capability may use an
+inner core contract or observe events instead. The event log remains the
+single source of truth: plugin-owned state that must survive a request must be
+represented by events and reconstructible by projection, not maintained as a
+second authoritative store.
+
+### Kernel and dependency direction
+
+Keep the kernel focused on `tapestry-protocol`, the pure conversation
+projection, `Recorder`/`EventStore` contracts, the shared turn driver and the
+typed `Agent`/`Llm`/`Tool` and hook contracts. Runtime concerns such as thread
+management and Tokio scheduling sit around those rules; concrete persistence
+backends and delivery adapters sit farther out.
+
+For capabilities that need separation, keep dependencies pointing inward:
+
+```text
+I/O adapters (for example RmcpServer, FileSkill)
+    -> capability rules (MCP naming/collision rules, Skills validation)
+    -> core ports and turn contracts
+    -> tapestry-protocol
+```
+
+Enforce these boundaries with crate dependencies and `Cargo.toml`, not only
+conventions. Skills, MCP, memory and engine currently live in `tapestry-core`;
+extract them incrementally when an independent crate provides a concrete
+benefit such as optional dependencies or reuse. Small capabilities do not need
+artificial layers—split I/O from rules when they become mixed or independently
+useful.
+
+Do not add general hooks that can arbitrarily rewrite model requests or
+responses. Extend behavior with a typed core contract when new semantics are
+needed; `HookCtx::remind` remains the controlled way hooks affect future model
+context, and `EventMsg` remains closed to plugin-defined events.
 
 ## Communication model
 
 Clients send commands through a bounded submission channel and read results from the session's append-only **event log**:
 
 ```text
- Client                              TapestrySession
+ Client                              AgentEngine
    |                                        |
    |  Submission (SQ)                       |
    |--------------------------------------->|
@@ -76,7 +145,7 @@ Each `Submission` carries a correlating `SubmissionId`; every `Event` echoes tha
 The event log is the single source of truth for a session. Conversation history is not stored separately; it is a projection folded from the log.
 
 ```text
- AgentEngine / session worker
+ AgentEngine / temporary session
         | record(msg)
         v
     Recorder --append--> EventStore (per-session log, positions 1, 2, 3, ...)
@@ -98,13 +167,13 @@ The event log is the single source of truth for a session. Conversation history 
 
 ### Recorder
 
-`tapestry-core::recorder::Recorder` is the only writer. `record(msg)` appends a `NewEvent` (stamped with the current submission, turn and time) and, only after the append succeeds, applies the stored event to its live `projection::ConversationProjection`. The session worker calls `begin_submission` for each submission (clearing the turn), and `run_turn` calls `set_turn` before `TurnStarted`.
+`tapestry-core::recorder::Recorder` is the only writer. `record(msg)` appends a `NewEvent` (stamped with the current submission, turn and time) and, only after the append succeeds, applies the stored event to its live `projection::ConversationProjection`. The engine correlates the configuration event with its own submission, then stamps the turn submission and `turn_id` before `TurnStarted`.
 
 ### EventStore and subscriptions
 
 `EventStore` (`tapestry-core::store`, `async_trait`, `Send + Sync`) provides atomic appends, ordered replay, and live subscriptions per session. `InMemoryEventStore` is the default. `SqliteEventStore` stores complete event envelopes in a local database file and commits each append with its per-session log position. It supports replay and live follow across independently opened handles to the same file.
 
-A database adapter such as MySQL can implement `EventStore` and inject it through `SessionBuilder::event_store`. It should allocate the log position and insert the event in one transaction, return events in ascending position for `read_after`, and replay then follow without losing entries for `subscribe`. Implementations can override `read_before` to query a limited page in descending log position order. The default implementation works with existing backends.
+A database adapter such as MySQL can implement `EventStore` and inject it through `TurnRequest::event_store`. It should allocate the log position and insert the event in one transaction, return events in ascending position for `read_after`, and replay then follow without losing entries for `subscribe`. Implementations can override `read_before` to query a limited page in descending log position order. The default implementation works with existing backends.
 
 - `EventSubscription::next()` replays stored events after the cursor, then waits for new ones; it never drops events however slow the consumer is, and any number of subscribers can read the same session. It ends (`None`) when the store is gone.
 - `EventSubscription::collect_events_for(id)` reads until a terminal event for that submission (`TurnComplete`, `TurnAborted`, `Error`, `SessionConfigured`). The result may include other submissions' events, so correlate by `Event.id`.
@@ -118,23 +187,37 @@ Repair happens only in the projection (no compensating events): when a turn is c
 
 ### Resume
 
-`TapestrySession::builder(model, tools).event_store(store).resume(session_id)` reads the log, folds the projection and continues the same session; new events continue the log positions. Session configuration is not persisted, so a resumed session must receive `UpdateSettings` again before `StartTurn`.
+To continue a conversation, call `AgentEngine::start_turn` with the same
+`session_id` and `event_store`. The engine replays the event log and continues
+its positions for the new request. Session configuration is not persisted, so
+each request must supply its own settings and profile.
 
 ### Disk storage and history recall
 
 ```rust,ignore
 use std::sync::Arc;
-use tapestry_core::{SqliteEventStore, TapestrySession};
+use tapestry_core::{AgentEngine, SqliteEventStore, TurnRequest};
 
 let store = Arc::new(SqliteEventStore::open("events.sqlite").await?);
-let (session, handle) = TapestrySession::builder(model, tools)
-    .event_store(store)
+let engine = AgentEngine::builder(model)
+    .tool_registry(&tools)
     .with_history_recall()
-    .spawn();
-let session_id = handle.session_id(); // Keep this ID to resume after restart.
+    .build()
+    .await?;
+let mut request = TurnRequest::new("hello", store.clone());
+request.settings = settings;
+let mut execution = engine.start_turn(request).await?;
+let session_id = execution.session_id; // Keep this ID to continue after restart.
+let submission_id = execution.submission_id;
+let events = execution.events().collect_events_for(submission_id).await?;
+execution.wait().await?;
 ```
 
-On restart, reopen the same file and call `resume(session_id).await?` in place of `spawn()`. Run one session worker per session ID so its live projection stays in sync with the log. Pass a filesystem path to `SqliteEventStore::open`. On Unix, new files grant access only to their owner. Reopening an existing file preserves its permissions.
+On restart, reopen the same file and pass the retained `session_id` and current
+settings in another `TurnRequest`. The engine serializes same-session requests
+with a lease, so callers do not start or supervise session workers. Pass a
+filesystem path to `SqliteEventStore::open`. On Unix, new files grant access
+only to their owner. Reopening an existing file preserves its permissions.
 
 `with_history_recall()` exposes the built-in `recall_history` tool. It searches the active session's event store up to the start of the current turn, including events outside the compacted model window. It matches literal text case-insensitively in user and final assistant messages, tool names and arguments, and tool result output. Prior recall calls and results are skipped to avoid rediscovering cached copies. Results contain the role, an excerpt around the match, the log position, turn ID and timestamp. They are returned newest first. The optional `limit` defaults to 10 and accepts 1–50.
 
@@ -143,7 +226,7 @@ On restart, reopen the same file and call `resume(session_id).await?` in place o
 | Codex (`codex-core` / `codex-protocol`) | Tapestry | Notes |
 |-------------------------------------------|----------|-------|
 | `protocol.rs` — `Submission`, `Op`, `Event`, `EventMsg` | `tapestry-protocol::{submission, event}` | `Command` replaces `Op`; reduced command/event set for v1 |
-| `codex_session.rs` — session lifecycle | `tapestry-core::session` | `TapestrySession`, `SessionBuilder`, `SessionHandle` |
+| `codex_session.rs` — session lifecycle | internal `tapestry-core::session` | Temporary per-request session machinery, owned and supervised by `AgentEngine` |
 | rollout recording | `tapestry-core::{store, recorder}` | `EventStore`, `InMemoryEventStore`, `EventSubscription`, `Recorder` |
 | `agent/` — turn policy | `tapestry-core::agent` | `Agent` trait (`reasoning`/`acting`/`forward` + `*_with_hooks`; `ReactAgent` by default) + per-turn agent strategy |
 | (new in Tapestry) | `tapestry-core::turn` | `Turn`, `TurnContext`, scheduler/output types and resolved `TurnResources`; owns one turn's lifecycle |
@@ -195,7 +278,7 @@ adapter -> event
 - `acting(call: &ToolCall)` is the single-tool execution point. Its default implementation calls the matching registered tool and returns `NotFound` for unknown tools.
 - `forward(ctx) -> TurnOutcome` is the unified default scheduler for the closed `TurnStep::{CallModel, CallTool, Done}` set. `CallTool` consumes the pending tool calls stored in `TurnContext`; it cannot be repeated or fabricated. A custom `forward` can define a different flow while keeping the standard `forward_with_hooks` wrapper.
 
-The standard path is `AgentEngine::forward` -> `turn::Turn::run` -> `Agent::forward_with_hooks` -> `Agent::forward`. `Turn` owns the lifecycle prologue, trace handling and resolved resources; `forward_with_hooks` applies `before_turn`, calls the overridable `self.forward`, then applies `after_turn` and records exactly one `TokenCount`/`TurnComplete`. The default `forward` itself uses the hooked model and tool steps, so calling `forward` does not disable middleware. It returns an outcome and does not record turn completion.
+The standard path is `AgentEngine::start_turn` -> `turn::Turn::run` -> `Agent::forward_with_hooks` -> `Agent::forward`. `Turn` owns the lifecycle prologue, trace handling and resolved resources; `forward_with_hooks` applies `before_turn`, calls the overridable `self.forward`, then applies `after_turn` and records exactly one `TokenCount`/`TurnComplete`. The default `forward` itself uses the hooked model and tool steps, so calling `forward` does not disable middleware. It returns an outcome and does not record turn completion.
 
 `TurnContext` is per-turn state: it carries the `Recorder`, `AgentConfig`, `TurnId`, iteration, accumulated usage, initial plan, `pending_tool_calls`, whether a model iteration has started, and a reminder queue. `remind(reminder)` queues a `SystemReminder`; `flush_reminders()` records the queued reminders in order, one `SystemReminder` event each. A model iteration stays started while its pending tool calls execute; `ModelRequestCompleted(i)` is emitted only after the scheduling decision for those calls. Model calls are capped at `max_tool_iterations + 1`; the last default call has tools disabled and follows a `ToolLimitReached` reminder.
 
@@ -205,7 +288,7 @@ The model step records `ModelRequestStarted`, flushes queued reminders, reads th
 
 After each successful model step and each execution of the pending tool calls, the scheduler computes a default next step and runs `after_step` with a read-only `StepOutput` and that mutable plan. Later middleware can replace a nonterminal plan. `Done` is locked when it is the default or first selected; later middleware still observes it but cannot change the termination or its outcome. Invalid transitions are runtime errors. If the selected model step does not execute its returned tool calls, the complete assistant message omits those calls, preserves text and records a warning with the ignored count. This avoids dangling calls in history.
 
-`AgentEngine::forward` starts turns by resolving `TurnResources` and creating a `turn::Turn`. The turn driver records `TurnStarted`, the optional environment context and the user message, creates a fresh agent with the resolved `AgentFactory` (`Fn(Arc<dyn Llm>, Arc<Tools>, Vec<Arc<dyn Middleware>>, Arc<Skills>, &AgentConfig) -> Box<dyn Agent>`, receiving the resolved model, tools, middleware and skills) and runs `forward_with_hooks`. Install custom agents with `AgentEngineBuilder::agent_kind` (registering under `REACT_AGENT_KIND` replaces the default) and select them per profile with `kind`.
+`AgentEngine::start_turn` resolves `TurnResources` once and creates a `turn::Turn`. The turn driver records `TurnStarted`, the optional environment context and the user message, creates a fresh agent with the resolved `AgentFactory` (`Fn(Arc<dyn Llm>, Arc<Tools>, Vec<Arc<dyn Middleware>>, Arc<Skills>, &AgentConfig) -> Box<dyn Agent>`, receiving the resolved model, tools, middleware and skills) and runs `forward_with_hooks`. Install custom agents with `AgentEngineBuilder::agent_kind` (registering under `REACT_AGENT_KIND` replaces the default) and select them per profile with `kind`.
 
 ### Middleware hooks
 
@@ -323,17 +406,17 @@ All events carry the triggering `SubmissionId`, and turn events carry the `turn_
 ```mermaid
 sequenceDiagram
     participant Client
-    participant Session as TapestrySession
-    participant Loop as AgentEngine
+    participant Engine as AgentEngine
+    participant Session as internal session
     participant Agent
     participant Model as Llm
     participant Tools as Tools
     participant MW as Middleware
 
-    Client->>Session: Command::UpdateSettings (first)
+    Client->>Engine: start_turn(TurnRequest)
+    Engine-->>Client: identities, replayable events, completion control
+    Engine->>Session: lease, replay, configure, run one turn
     Session-->>Client: SessionConfigured
-
-    Client->>Session: Command::StartTurn
     Session-->>Client: TurnStarted, UserMessage
     Session->>Agent: create per-turn Agent and TurnContext
     Agent->>MW: before_turn(initial_step)
@@ -371,27 +454,22 @@ sequenceDiagram
 ## Agent engine
 
 `tapestry-core::engine` (`AgentEngine`, `AgentEngineBuilder`, `EngineConfig`,
-`AgentProfile`, `ToolFilter`) is a process-level resource pool that lets one
-process declare its LLM, tools, skills and agent profiles once and share them
-across sessions, with hot-reloadable configuration. `AgentEngine::forward`
-resolves `turn::TurnResources` and delegates lifecycle execution to
-`tapestry-core::turn::Turn`, which runs the turn prologue and
-`Agent::forward_with_hooks`. The `turn` module owns the per-turn object,
-context, scheduler/output types and resource bundle; `agent` owns the
-per-turn strategy interface. `TapestrySession::builder(model, tools)` /
-`TapestrySession::spawn` are shortcuts for a minimal engine over that model and
-registry (default configuration, `"react"`, no skills, middleware or MCP).
-`tapestry-cli` and `tapestry-server` are both migrated to the engine path;
-`crates/tapestry-core/examples/minimal_turn.rs` demonstrates it directly
-against `MockLlm`.
+`AgentProfile`, `ToolFilter`) is both the process-level resource pool and the
+client-facing execution boundary. `AgentEngine::start_turn(TurnRequest)`
+validates and leases the namespaced session, replays its event history, resolves
+one configuration/resource snapshot, records configuration, and runs a
+temporary session → turn → agent hierarchy. Each turn creates a fresh agent
+and invokes `Agent::forward_with_hooks` once; model/tool iterations remain
+inside that invocation. `EngineExecution` provides submission/turn/session
+identities, an ordered replay/live event subscription, cancellation, and a
+separate cleanup-aware completion result. `tapestry-cli` and
+`tapestry-server` use this API; `crates/tapestry-core/examples/minimal_turn.rs`
+demonstrates it with `MockLlm`.
 
-> **History:** the engine first shipped alongside a separate `AgentLoop`
-> driver behind a `SessionBuilder` `Backend` enum. `AgentLoop` has since been
-> merged into the engine: its factory, middleware, skills, history recall and
-> tracing options live on `AgentEngineBuilder` (`agent_kind`, `middleware(s)`,
-> `skill(s)`, `with_history_recall`, `trace_reporter`; `tool_registry` adds an
-> existing `Tools`), and `SessionBuilder::agent_loop`/`with_skills`/
-> `with_history_recall`/`trace_reporter` were removed.
+The internal session worker and the former `TapestrySession`,
+`SessionBuilder` and `SessionHandle` execution APIs are not public. Child
+agents use `TurnIdentity::start_child` with an explicit namespace and inherited
+session/task IDs.
 
 ### Resource pool
 
@@ -416,10 +494,9 @@ construction with no partially-usable engine returned. It also validates the
 initial `EngineConfig` against the registered agent-kind names before
 returning.
 
-Sessions created from the same engine — via `engine.session_builder(profile)`,
-which validates the profile name exists and returns a `SessionBuilder` already
-wired to the engine — observe the same `Llm` and the same filtered tool view
-whenever they share a profile (or both use none).
+Requests created from the same engine share its `Llm`, tool/skill pools,
+middleware and agent factories. Each request resolves its own profile-filtered
+view from one configuration snapshot.
 
 ### Config priority
 
@@ -428,7 +505,7 @@ settings (an `AgentProfile` contributes its flattened settings fields) in increa
 (`AgentConfig::apply_settings`, unchanged from the pre-engine session path):
 
 ```text
-built-in defaults  <  session UpdateSettings  <  engine EngineConfig.defaults  <  selected AgentProfile
+built-in defaults  <  request SessionSettings  <  engine EngineConfig.defaults  <  selected AgentProfile
 ```
 
 `AgentConfig` lives in `agent::agent_config` and is what agents, `turn::TurnContext`
@@ -438,20 +515,19 @@ flat YAML map but has two field groups: engine fields (`kind`, `tool_filters`,
 filter the resource pool, and agent fields (the rest) passed on as a partial
 `SessionSettings` update to `AgentConfig::apply_settings`.
 
-Given this order, the engine's own configuration outranks whatever a session's client
-sent through `Command::UpdateSettings`; a profile can in turn override the
-engine's global defaults (for example pinning a different `model` or
-`system_prompt`). The first successful `UpdateSettings` still gates `StartTurn`
-and reports the resolved, post-priority `model` in `SessionConfigured` — not
-whatever the client itself requested.
+Given this order, the engine's own configuration outranks the request's
+settings; a profile can in turn override the engine's global defaults (for
+example pinning a different `model` or `system_prompt`). `SessionConfigured`
+reports the resolved, post-priority model and is correlated independently from
+the turn submission.
 
 ### Per-turn resolution and hot reload
 
-`AgentEngine::resolve(profile_name, &session_settings) -> Result<TurnResources, CoreError>`
-is called once per turn, not once per session, and is the mechanism behind hot
-reload: it reads one `Arc<EngineConfig>` snapshot via `ArcSwap::load_full()` and
-uses it for the entire turn, so an `update_config` racing with an in-flight
-turn never changes that turn's view. `TurnResources { config, model, tools, middlewares, skills, factory }`
+`AgentEngine::resolve(profile_name, &request_settings) -> Result<TurnResources, CoreError>`
+is called once per request and is the mechanism behind hot reload: it reads one
+`Arc<EngineConfig>` snapshot via `ArcSwap::load_full()` and uses it for both
+the configuration event and the entire turn, so an `update_config` racing with
+an in-flight turn never changes that turn's view. `TurnResources { config, model, tools, middlewares, skills, factory }`
 bundles the merged `AgentConfig`, a fresh set of resources (model, filtered
 `Tools`, skill subset, middleware), and the `AgentFactory` for the
 profile's agent `kind` (`"react"` when unset).
@@ -462,9 +538,9 @@ implementation; `SessionSettings::memory_compression`, if set anywhere, must be
 a valid policy) before atomically swapping it in; a rejected update leaves the
 previous configuration untouched and never changes the resource pool itself
 (no reconnecting MCP servers or reloading skills — rebuild the engine for
-that). Because resolution happens fresh every turn, an update made between two
-turns of the same session takes effect on the next one with no session restart
-required.
+that). Because resolution happens fresh on every request, an update made between two
+turns of the same session takes effect on the next request with no session
+restart required.
 
 ### Tool allow/deny lists and framework tools
 
@@ -500,31 +576,32 @@ YAML. `EngineConfig.defaults` is also an `AgentProfile`; an unset profile field
 falls back to it. `kind` selects a registered agent implementation (`"react"`
 when unset); the settings fields form this profile's layer in the priority
 chain above; `tool_filters`/`skill_filters` are `ToolFilter`s merged
-with the defaults filters (skills are selected via `Skills::filtered`). A session created with
-`engine.session_builder(Some("name"))` for an unknown profile fails immediately;
-if a later `update_config` removes a profile a session already uses, that
-session's next `StartTurn` ends with a submission-scoped `Error` event (via
-`resolve`'s lookup failure) and the session remains usable for later
-submissions scoped to a different (or no) profile.
+with the defaults filters (skills are selected via `Skills::filtered`). A request using an unknown profile fails before execution; if a later
+`update_config` removes a profile, the next request using it is rejected and
+does not append turn events.
 
-### Relationship to `SessionBuilder`
+### Request-scoped execution
 
-`SessionBuilder` always carries an `Arc<AgentEngine>` plus an optional profile
-name, populated by the crate-private `SessionBuilder::from_engine` that
-`AgentEngine::session_builder` (after validating the profile) and
-`TapestrySession::builder` call. `SessionBuilder` itself only configures the
-session's clock, event store, namespace and session lifecycle; the session
-worker calls `AgentEngine::forward` once per turn. Skills, history recall,
-tracing, middleware and agent implementations are engine-level and are set on
-`AgentEngineBuilder`. The first `UpdateSettings` resolves the engine once to
-report the effective model in `SessionConfigured`; its settings are committed
-only after that event is recorded, so a failed confirmation can be retried.
+`TurnRequest` carries optional session/turn IDs, profile, namespace, per-request
+settings, prompt/name and the event store. A missing session or turn ID is
+generated by the engine; a supplied turn ID requires a supplied session ID.
+The engine acquires the namespaced lease before replay and duplicate-turn
+validation, then subscribes from the replay cursor before appending the
+configuration event. This closes the replay/live gap and allows late readers
+to recover fast turns.
+
+The turn's terminal event and `EngineExecution::wait()` have different
+meanings. The terminal event signals protocol completion; `wait()` resolves
+only after the worker exits and all lease-owning writes finish. A caller may
+cancel explicitly; dropping its event observer alone does not cancel engine
+work. Native server requests remain durable across SSE disconnects, while A2A
+tasks retain cancellation-on-drop behavior.
 
 ## v1 protocol surface
 
 ### Commands (`Command`)
 
-- `UpdateSettings` applies sparse overrides (`model`, `system_prompt`, `max_tool_iterations`, `agent_name`, `include_time_context`). The first successful update configures the session and emits `SessionConfigured`. If recording that event fails, retry `UpdateSettings` to configure the session. Updates after configuration emit no confirmation event.
+- `UpdateSettings` remains part of the wire command enum for compatibility, but clients execute through `AgentEngine::start_turn` and supply `SessionSettings` on each request. The engine emits `SessionConfigured` before the turn, on a distinct correlated submission.
 - `StartTurn` — run one user turn (`content`, optional `name`, optional `turn_id`)
 - `Interrupt` — abort the in-flight turn (`TurnAborted` with reason `interrupted`)
 
@@ -546,7 +623,7 @@ only after that event is recorded, so a failed confirmation can be retried.
 
 - **Protocol:** serde round-trip unit tests for every public request/event type
 - **Core:** `turn::TurnContext` tests cover per-turn state and single-use pending tool calls; `turn::driver` tests cover overridden reasoning/tool/forward methods, middleware registration order, `after_step` scheduling and early finish, tool-budget and event invariants, and scripted model streams; `InMemoryEventStore` and `ConversationProjection` have their own unit tests (ordering, replay, repair); `MockLlm` drives deterministic paths (echo + tool loop, streamed word by word)
-- **Integration:** `TapestrySession` end-to-end tests via `SessionHandle` and `EventSubscription`, including resume from a stored log
+- **Integration:** engine-managed end-to-end tests via `TurnRequest`, `EngineExecution` and `EventSubscription`, including replay from a stored log, namespace isolation and completion/lease ordering
 
 Run locally:
 

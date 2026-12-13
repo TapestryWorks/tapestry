@@ -17,7 +17,7 @@ pub mod projection;
 mod recall;
 pub mod recorder;
 mod reminder;
-pub mod session;
+mod session;
 pub mod skill;
 pub mod store;
 pub mod telemetry;
@@ -28,8 +28,9 @@ pub use agent::AgentConfig;
 pub use agent::{Agent, AgentFactory, ReactAgent};
 pub use clock::{Clock, ClockError, ClockReading, FixedClock, SystemClock};
 pub use engine::{
-    AgentEngine, AgentEngineBuilder, AgentProfile, EngineConfig, SkillFilter, ToolFilter,
-    FRAMEWORK_TOOL_NAMES, REACT_AGENT_KIND,
+    AgentEngine, AgentEngineBuilder, AgentProfile, EngineConfig, EngineExecution,
+    ExecutionCompletion, SkillFilter, ToolFilter, TurnRequest, FRAMEWORK_TOOL_NAMES,
+    REACT_AGENT_KIND,
 };
 pub use error::CoreError;
 pub use formatter::prompt::{
@@ -59,7 +60,9 @@ pub use model::genai::{
 pub use model::{OpenAiChatModel, OpenAiResponseModel};
 pub use recall::RECALL_HISTORY_TOOL_NAME;
 pub use recorder::Recorder;
-pub use session::{SessionBuilder, SessionHandle, TapestrySession, TurnIdentity};
+pub use session::TurnIdentity;
+#[cfg(test)]
+pub use session::{SessionBuilder, SessionHandle, TapestrySession};
 pub use skill::{FileSkill, Skill, Skills, LOAD_SKILL_TOOL_NAME};
 pub use store::{
     EventStore, EventSubscription, InMemoryEventStore, NamespacedEventStore, NewEvent,

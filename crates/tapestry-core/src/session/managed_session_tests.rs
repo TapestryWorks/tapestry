@@ -1,65 +1,130 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::*;
+use crate::engine::{AgentEngine, TurnRequest};
 use crate::error::CoreError;
+use crate::model::Llm;
 use crate::store::{EventStore, InMemoryEventStore};
-use crate::tool::Tools;
-use crate::MockLlm;
-use tapestry_protocol::{EventMsg, SessionId, SessionSettings, TurnId};
+use async_trait::async_trait;
+use tapestry_protocol::{
+    EventMsg, ModelRequest, ModelResponse, SessionId, SessionSettings, TurnId,
+};
+use tokio::sync::Notify;
 
-fn builder(store: Arc<dyn EventStore>, agent: &str) -> SessionBuilder {
-    TapestrySession::builder(Arc::new(MockLlm), Arc::new(Tools::new()))
-        .event_store(store)
-        .agent_namespace(agent)
+struct BlockingModel {
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+    released: Arc<AtomicBool>,
 }
 
-fn settings() -> SessionSettings {
-    SessionSettings {
+#[async_trait]
+impl Llm for BlockingModel {
+    async fn complete(&self, _request: ModelRequest) -> Result<ModelResponse, CoreError> {
+        self.started.notify_one();
+        if !self.released.load(Ordering::Acquire) {
+            let notified = self.release.notified();
+            if !self.released.load(Ordering::Acquire) {
+                notified.await;
+            }
+        }
+        Ok(ModelResponse {
+            content: Some("done".into()),
+            tool_calls: Vec::new(),
+            usage: Default::default(),
+        })
+    }
+}
+
+fn request(
+    store: Arc<dyn EventStore>,
+    session_id: SessionId,
+    turn_id: TurnId,
+    namespace: &str,
+    content: &str,
+) -> TurnRequest {
+    let mut request = TurnRequest::new(content, store);
+    request.session_id = Some(session_id);
+    request.turn_id = Some(turn_id);
+    request.namespace = Some(namespace.into());
+    request.settings = SessionSettings {
         model: Some("mock-model".into()),
         include_time_context: Some(false),
         ..Default::default()
-    }
+    };
+    request
 }
 
 #[tokio::test]
 async fn child_inherits_identity_without_inheriting_parent_history() {
-    let store = Arc::new(InMemoryEventStore::new());
+    let store: Arc<dyn EventStore> = Arc::new(InMemoryEventStore::new());
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let released = Arc::new(AtomicBool::new(false));
+    let engine = AgentEngine::builder(Arc::new(BlockingModel {
+        started: started.clone(),
+        release: release.clone(),
+        released: released.clone(),
+    }))
+    .build()
+    .await
+    .unwrap();
     let session_id = SessionId::new();
     let task_id = TurnId::new();
     let identity = TurnIdentity {
         session_id,
         task_id,
     };
-    let (parent, parent_handle, submission) = builder(store.clone(), "parent")
-        .start_session(
-            Some(session_id),
-            Some(task_id),
-            settings(),
-            "parent secret".into(),
-            None,
-        )
+    let mut parent = engine
+        .start_turn(request(
+            store.clone(),
+            session_id,
+            task_id,
+            "parent",
+            "parent secret",
+        ))
         .await
         .unwrap();
-    let mut events = parent_handle.subscribe(0).await.unwrap();
-    events.collect_events_for(submission).await.unwrap();
+    started.notified().await;
+    let submission = parent.submission_id;
     assert!(matches!(
-        builder(store.clone(), "parent")
-            .prepare_session(Some(session_id), None)
+        engine
+            .start_turn(request(
+                store.clone(),
+                session_id,
+                TurnId::new(),
+                "parent",
+                "conflicting turn",
+            ))
             .await,
         Err(CoreError::TurnInProgress)
     ));
-    let (child, child_handle, submission) = identity
-        .start_child(
-            builder(store.clone(), "child"),
-            settings(),
-            "child message".into(),
-            None,
-        )
+    released.store(true, Ordering::Release);
+    release.notify_waiters();
+    let events = parent
+        .events()
+        .collect_events_for(submission)
         .await
         .unwrap();
-    let mut events = child_handle.subscribe(0).await.unwrap();
-    let events = events.collect_events_for(submission).await.unwrap();
-    let users: Vec<_> = events
+    parent.wait().await.unwrap();
+
+    let mut child_request = TurnRequest::new("child message", store.clone());
+    child_request.settings = SessionSettings {
+        model: Some("mock-model".into()),
+        include_time_context: Some(false),
+        ..Default::default()
+    };
+    let mut child = identity
+        .start_child(engine.clone(), child_request, "child")
+        .await
+        .unwrap();
+    let child_submission = child.submission_id;
+    let child_events = child
+        .events()
+        .collect_events_for(child_submission)
+        .await
+        .unwrap();
+    let users: Vec<_> = child_events
         .iter()
         .filter_map(|event| match &event.msg {
             EventMsg::UserMessage(message) => Some(message.content.as_str()),
@@ -67,20 +132,25 @@ async fn child_inherits_identity_without_inheriting_parent_history() {
         })
         .collect();
     assert_eq!(users, ["child message"]);
-    assert!(events
+    assert!(child_events
         .iter()
-        .filter(|event| event.id == submission)
+        .filter(|event| event.id == child_submission)
         .all(|event| event.session_id == session_id && event.turn_id == Some(task_id)));
-    drop(child_handle);
-    child.join().await.unwrap();
-    drop(parent_handle);
-    parent.join().await.unwrap();
+    child.wait().await.unwrap();
+
     assert!(matches!(
-        builder(store, "parent")
-            .prepare_session(Some(session_id), Some(task_id))
+        engine
+            .start_turn(request(
+                store,
+                session_id,
+                task_id,
+                "parent",
+                "duplicate task",
+            ))
             .await,
         Err(CoreError::DuplicateTask)
     ));
+    assert!(events.iter().any(|event| event.id == submission));
 }
 
 #[tokio::test]

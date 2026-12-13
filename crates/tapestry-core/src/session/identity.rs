@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
+use crate::engine::{AgentEngine, EngineExecution, TurnRequest};
 use crate::error::CoreError;
-use crate::session::{SessionBuilder, SessionHandle, TapestrySession};
-use tapestry_protocol::{SessionId, SubmissionId, TurnId};
+use tapestry_protocol::{SessionId, TurnId};
 
 /// Routing identity shared by an agent and the agents it invokes in one turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -25,24 +27,19 @@ impl TurnIdentity {
     /// Run a child agent in an explicitly named namespace with the parent's identifiers.
     pub async fn start_child(
         self,
-        builder: SessionBuilder,
-        settings: tapestry_protocol::SessionSettings,
-        content: String,
-        name: Option<String>,
-    ) -> Result<(TapestrySession, SessionHandle, SubmissionId), CoreError> {
-        if builder.namespace.is_none() {
+        engine: Arc<AgentEngine>,
+        mut request: TurnRequest,
+        namespace: impl Into<String>,
+    ) -> Result<EngineExecution, CoreError> {
+        let namespace = namespace.into();
+        if namespace.trim().is_empty() {
             return Err(CoreError::InvalidInput(
                 "child agent requires an explicit agent namespace".into(),
             ));
         }
-        builder
-            .start_session(
-                Some(self.session_id),
-                Some(self.task_id),
-                settings,
-                content,
-                name,
-            )
-            .await
+        request.session_id = Some(self.session_id);
+        request.turn_id = Some(self.task_id);
+        request.namespace = Some(namespace);
+        engine.start_turn(request).await
     }
 }

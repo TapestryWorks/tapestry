@@ -1,17 +1,22 @@
 //! Session preparation and replay policy, independent of worker startup.
 
-use tapestry_protocol::{Event, SessionId, TurnId};
+use tapestry_protocol::{Event, TurnId};
 
 use crate::error::CoreError;
 use crate::projection::ConversationProjection;
+#[cfg(test)]
 use crate::store::port::{EventStore, SessionLease};
+#[cfg(test)]
+use tapestry_protocol::SessionId;
 
+#[cfg(test)]
 pub(crate) struct PreparedSession {
     pub(crate) id: SessionId,
     pub(crate) history: SessionHistory,
     pub(crate) lease: SessionLease,
 }
 
+#[cfg(test)]
 pub(crate) async fn prepare(
     store: &dyn EventStore,
     session_id: Option<SessionId>,
@@ -46,7 +51,7 @@ pub(crate) struct SessionHistory {
 }
 
 impl SessionHistory {
-    fn from_events(events: &[Event]) -> Self {
+    pub(crate) fn from_events(events: &[Event]) -> Self {
         Self {
             projection: ConversationProjection::fold(events),
             cursor: events.last().map_or(0, |event| event.log_position),
@@ -55,6 +60,7 @@ impl SessionHistory {
 }
 
 /// Restore history for a low-level resume, where the caller owns exclusivity.
+#[cfg(test)]
 pub(crate) async fn replay(
     store: &dyn EventStore,
     id: SessionId,

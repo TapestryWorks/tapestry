@@ -4,20 +4,54 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use tapestry_protocol::{Event, EventMsg, SessionId, SubmissionId, TurnId};
+use tokio::sync::watch;
 
 use crate::error::CoreError;
 
 /// An owned execution lease. Clones keep it alive through in-flight writes.
 #[derive(Clone)]
 pub struct SessionLease {
-    _guard: Arc<dyn Send + Sync>,
+    inner: Arc<LeaseInner>,
+}
+
+struct LeaseInner {
+    _guard: Box<dyn Send + Sync>,
+    released: watch::Sender<bool>,
+}
+
+impl Drop for LeaseInner {
+    fn drop(&mut self) {
+        self.released.send_replace(true);
+    }
 }
 
 impl SessionLease {
     pub fn new(guard: impl Send + Sync + 'static) -> Self {
         Self {
-            _guard: Arc::new(guard),
+            inner: Arc::new(LeaseInner {
+                _guard: Box::new(guard),
+                released: watch::channel(false).0,
+            }),
         }
+    }
+
+    /// Observe when this lease and all clones held by in-flight writes have
+    /// been dropped.
+    pub(crate) fn completion(&self) -> LeaseCompletion {
+        LeaseCompletion {
+            released: self.inner.released.subscribe(),
+        }
+    }
+}
+
+/// Completion signal for a managed session lease.
+pub(crate) struct LeaseCompletion {
+    released: watch::Receiver<bool>,
+}
+
+impl LeaseCompletion {
+    pub(crate) async fn wait(mut self) {
+        let _ = self.released.wait_for(|released| *released).await;
     }
 }
 

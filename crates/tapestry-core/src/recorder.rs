@@ -53,6 +53,7 @@ impl Recorder {
         self.lease = lease;
     }
 
+    #[cfg(test)]
     pub(crate) fn managed(&self) -> bool {
         self.lease.is_some()
     }

@@ -1,13 +1,20 @@
+#[cfg(test)]
 mod builder;
+#[cfg(test)]
 mod handle;
 mod identity;
-mod restore;
+pub(crate) mod restore;
+#[cfg(test)]
 mod runtime;
+#[cfg(test)]
 mod worker;
 
+#[cfg(test)]
 pub use builder::SessionBuilder;
+#[cfg(test)]
 pub use handle::SessionHandle;
 pub use identity::TurnIdentity;
+#[cfg(test)]
 pub use runtime::TapestrySession;
 
 #[cfg(test)]
