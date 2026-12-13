@@ -2,13 +2,13 @@
 //! `AgentEngine`: a process-level resource pool (LLM, tools, skills, named
 //! agent implementations) with a hot-reloadable `EngineConfig`. This is the
 //! recommended way to configure tool filtering, agent profiles and hot
-//! reload; `TapestryThread::spawn`/`ThreadBuilder` still work directly for
+//! reload; `TapestrySession::spawn`/`SessionBuilder` still work directly for
 //! simpler, fixed-configuration cases.
 
 use std::sync::Arc;
 
 use tapestry_core::{AgentEngine, AgentProfile, EchoTool, EngineConfig, MockLlm};
-use tapestry_protocol::{Command, EventMsg, ThreadSettings};
+use tapestry_protocol::{Command, EventMsg, SessionSettings};
 
 #[tokio::main]
 async fn main() {
@@ -26,21 +26,24 @@ async fn main() {
         .await
         .expect("build agent engine");
 
-    // No profile selected: the thread sees the engine's whole tool pool and
+    // No profile selected: the session sees the engine's whole tool pool and
     // global defaults.
-    let (_thread, handle) = engine.thread_builder(None).expect("thread builder").spawn();
+    let (_session, handle) = engine
+        .session_builder(None)
+        .expect("session builder")
+        .spawn();
 
     // The engine's defaults already set `model` and `system_prompt`, so an
     // empty settings update is enough to complete the gating `UpdateSettings`
     // and record `SessionConfigured`.
     let config_id = handle
         .submit(Command::UpdateSettings {
-            settings: ThreadSettings::default(),
+            settings: SessionSettings::default(),
         })
         .await
         .expect("configure");
 
-    // Every thread records into an event log; subscribe from the beginning.
+    // Every session records into an event log; subscribe from the beginning.
     let mut events = handle.subscribe(0).await.expect("subscribe");
     events
         .collect_events_for(config_id)

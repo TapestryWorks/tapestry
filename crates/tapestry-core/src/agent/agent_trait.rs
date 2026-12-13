@@ -85,7 +85,7 @@ impl<'a> TurnContext<'a> {
     /// Capture routing identity for downstream requests or spawned work.
     pub fn identity(&self) -> crate::TurnIdentity {
         crate::TurnIdentity {
-            session_id: self.recorder.thread_id(),
+            session_id: self.recorder.session_id(),
             task_id: self.turn_id,
         }
     }
@@ -124,7 +124,7 @@ impl<'a> TurnContext<'a> {
 
     pub fn hook_ctx(&self, iteration: Option<u32>) -> HookCtx<'a> {
         HookCtx::with_queue(
-            self.recorder.thread_id(),
+            self.recorder.session_id(),
             self.turn_id,
             iteration,
             self.config,
@@ -723,7 +723,7 @@ pub trait Agent: Send + Sync {
 }
 
 /// Creates a fresh per-turn agent from the turn's model, tools, middleware,
-/// skills and the thread configuration.
+/// skills and the session configuration.
 pub type AgentFactory = Arc<
     dyn Fn(
             Arc<dyn Llm>,
@@ -740,7 +740,7 @@ pub type AgentFactory = Arc<
 mod tests {
     use std::sync::Arc;
 
-    use tapestry_protocol::{ThreadId, ToolCallId};
+    use tapestry_protocol::{SessionId, ToolCallId};
 
     use super::*;
     use crate::clock::FixedClock;
@@ -752,7 +752,7 @@ mod tests {
     fn context_consumes_initial_plan_and_pending_tool_calls_once() {
         let store = Arc::new(InMemoryEventStore::new());
         let clock = Arc::new(FixedClock::new("2026-11-23", "UTC"));
-        let mut recorder = Recorder::new(store, clock, ThreadId::new());
+        let mut recorder = Recorder::new(store, clock, SessionId::new());
         let config = AgentConfig::default();
         let mut ctx = TurnContext::new(&mut recorder, &config, TurnId::new());
 
@@ -782,7 +782,7 @@ mod tests {
     async fn flush_records_queued_reminders_in_order_through_hook_contexts() {
         let store = Arc::new(InMemoryEventStore::new());
         let clock = Arc::new(FixedClock::new("2026-11-23", "UTC"));
-        let mut recorder = Recorder::new(store, clock, ThreadId::new());
+        let mut recorder = Recorder::new(store, clock, SessionId::new());
         let config = AgentConfig::default();
         let mut ctx = TurnContext::new(&mut recorder, &config, TurnId::new());
 
@@ -812,7 +812,7 @@ mod tests {
         let store = Arc::new(crate::store::testing::FlakyStore::default());
         store.fail_after(0);
         let clock = Arc::new(FixedClock::new("2026-11-23", "UTC"));
-        let mut recorder = Recorder::new(store, clock, ThreadId::new());
+        let mut recorder = Recorder::new(store, clock, SessionId::new());
         let config = AgentConfig::default();
         let mut ctx = TurnContext::new(&mut recorder, &config, TurnId::new());
 
@@ -827,7 +827,7 @@ mod tests {
     async fn model_iteration_counter_overflow_is_checked_without_wrapping() {
         let store = Arc::new(InMemoryEventStore::new());
         let clock = Arc::new(FixedClock::new("2026-11-23", "UTC"));
-        let mut recorder = Recorder::new(store, clock, ThreadId::new());
+        let mut recorder = Recorder::new(store, clock, SessionId::new());
         let config = AgentConfig {
             max_tool_iterations: u32::MAX,
             ..AgentConfig::default()
@@ -850,7 +850,7 @@ mod tests {
     async fn default_forward_uses_standard_react_schedule() {
         let store = Arc::new(InMemoryEventStore::new());
         let clock = Arc::new(FixedClock::new("2026-11-23", "UTC"));
-        let mut recorder = Recorder::new(store, clock, ThreadId::new());
+        let mut recorder = Recorder::new(store, clock, SessionId::new());
         let config = AgentConfig {
             include_time_context: false,
             ..AgentConfig::default()

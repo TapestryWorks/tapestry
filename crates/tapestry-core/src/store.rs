@@ -15,7 +15,7 @@ pub(crate) mod testing {
     use std::sync::Mutex;
 
     use async_trait::async_trait;
-    use tapestry_protocol::{Event, ThreadId};
+    use tapestry_protocol::{Event, SessionId};
 
     use crate::error::CoreError;
 
@@ -51,7 +51,7 @@ pub(crate) mod testing {
 
     #[async_trait]
     impl EventStore for FlakyStore {
-        async fn append(&self, thread: ThreadId, event: NewEvent) -> Result<Event, CoreError> {
+        async fn append(&self, session: SessionId, event: NewEvent) -> Result<Event, CoreError> {
             let fail_once = {
                 let mut remaining = self.fail_once_after.lock().unwrap();
                 match *remaining {
@@ -75,12 +75,12 @@ pub(crate) mod testing {
                 }
                 *remaining -= 1;
             }
-            self.inner.append(thread, event).await
+            self.inner.append(session, event).await
         }
 
         async fn read_after(
             &self,
-            thread: ThreadId,
+            session: SessionId,
             after_log_position: u64,
         ) -> Result<Vec<Event>, CoreError> {
             let should_fail = {
@@ -95,15 +95,15 @@ pub(crate) mod testing {
             if should_fail {
                 return Err(CoreError::EventStore("read unavailable".into()));
             }
-            self.inner.read_after(thread, after_log_position).await
+            self.inner.read_after(session, after_log_position).await
         }
 
         async fn subscribe(
             &self,
-            thread: ThreadId,
+            session: SessionId,
             after_log_position: u64,
         ) -> Result<EventSubscription, CoreError> {
-            self.inner.subscribe(thread, after_log_position).await
+            self.inner.subscribe(session, after_log_position).await
         }
     }
 }
@@ -112,7 +112,7 @@ pub(crate) mod testing {
 mod tests {
     use std::time::Duration;
 
-    use tapestry_protocol::{EventMsg, SubmissionId, ThreadId, WarningEvent};
+    use tapestry_protocol::{EventMsg, SessionId, SubmissionId, WarningEvent};
 
     use super::*;
 
@@ -127,9 +127,9 @@ mod tests {
         }
     }
 
-    async fn fill(store: &InMemoryEventStore, thread: ThreadId, n: usize) {
+    async fn fill(store: &InMemoryEventStore, session: SessionId, n: usize) {
         for i in 0..n {
-            store.append(thread, new_event(i)).await.unwrap();
+            store.append(session, new_event(i)).await.unwrap();
         }
     }
 
@@ -149,26 +149,26 @@ mod tests {
     #[tokio::test]
     async fn log_positions_are_contiguous_from_one() {
         let store = InMemoryEventStore::new();
-        let thread = ThreadId::new();
-        fill(&store, thread, 3).await;
-        let events = store.read_after(thread, 0).await.unwrap();
+        let session = SessionId::new();
+        fill(&store, session, 3).await;
+        let events = store.read_after(session, 0).await.unwrap();
         let positions: Vec<_> = events.iter().map(|e| e.log_position).collect();
         assert_eq!(positions, [1, 2, 3]);
-        assert!(events.iter().all(|e| e.thread_id == thread));
+        assert!(events.iter().all(|e| e.session_id == session));
         assert_eq!(events[2].timestamp_ms, 2);
     }
 
     #[tokio::test]
-    async fn threads_are_independent() {
+    async fn sessions_are_independent() {
         let store = InMemoryEventStore::new();
-        let (a, b) = (ThreadId::new(), ThreadId::new());
+        let (a, b) = (SessionId::new(), SessionId::new());
         for i in 0..3 {
             store.append(a, new_event(i)).await.unwrap();
             store.append(b, new_event(i)).await.unwrap();
         }
-        for thread in [a, b] {
+        for session in [a, b] {
             let positions: Vec<_> = store
-                .read_after(thread, 0)
+                .read_after(session, 0)
                 .await
                 .unwrap()
                 .iter()
@@ -181,20 +181,20 @@ mod tests {
     #[tokio::test]
     async fn read_after_cursor() {
         let store = InMemoryEventStore::new();
-        let thread = ThreadId::new();
-        fill(&store, thread, 10).await;
+        let session = SessionId::new();
+        fill(&store, session, 10).await;
         let positions: Vec<_> = store
-            .read_after(thread, 4)
+            .read_after(session, 4)
             .await
             .unwrap()
             .iter()
             .map(|e| e.log_position)
             .collect();
         assert_eq!(positions, (5..=10).collect::<Vec<_>>());
-        assert!(store.read_after(thread, 10).await.unwrap().is_empty());
-        assert!(store.read_after(thread, 99).await.unwrap().is_empty());
+        assert!(store.read_after(session, 10).await.unwrap().is_empty());
+        assert!(store.read_after(session, 99).await.unwrap().is_empty());
         assert!(store
-            .read_after(ThreadId::new(), 0)
+            .read_after(SessionId::new(), 0)
             .await
             .unwrap()
             .is_empty());
@@ -203,12 +203,12 @@ mod tests {
     #[tokio::test]
     async fn every_subscriber_receives_every_event() {
         let store = InMemoryEventStore::new();
-        let thread = ThreadId::new();
-        let mut first = store.subscribe(thread, 0).await.unwrap();
-        let mut second = store.subscribe(thread, 0).await.unwrap();
+        let session = SessionId::new();
+        let mut first = store.subscribe(session, 0).await.unwrap();
+        let mut second = store.subscribe(session, 0).await.unwrap();
         let writer = {
             let store = store.clone();
-            tokio::spawn(async move { fill(&store, thread, 5).await })
+            tokio::spawn(async move { fill(&store, session, 5).await })
         };
         assert_eq!(take(&mut first, 5).await, [1, 2, 3, 4, 5]);
         assert_eq!(take(&mut second, 5).await, [1, 2, 3, 4, 5]);
@@ -218,32 +218,32 @@ mod tests {
     #[tokio::test]
     async fn late_subscriber_replays_then_follows() {
         let store = InMemoryEventStore::new();
-        let thread = ThreadId::new();
-        fill(&store, thread, 3).await;
-        let mut sub = store.subscribe(thread, 0).await.unwrap();
+        let session = SessionId::new();
+        fill(&store, session, 3).await;
+        let mut sub = store.subscribe(session, 0).await.unwrap();
         assert_eq!(take(&mut sub, 3).await, [1, 2, 3]);
-        fill(&store, thread, 2).await;
+        fill(&store, session, 2).await;
         assert_eq!(take(&mut sub, 2).await, [4, 5]);
 
-        let mut from_middle = store.subscribe(thread, 3).await.unwrap();
+        let mut from_middle = store.subscribe(session, 3).await.unwrap();
         assert_eq!(take(&mut from_middle, 2).await, [4, 5]);
     }
 
     #[tokio::test]
     async fn slow_subscriber_loses_nothing() {
         let store = InMemoryEventStore::new();
-        let thread = ThreadId::new();
-        let mut sub = store.subscribe(thread, 0).await.unwrap();
-        fill(&store, thread, 200).await;
+        let session = SessionId::new();
+        let mut sub = store.subscribe(session, 0).await.unwrap();
+        fill(&store, session, 200).await;
         assert_eq!(take(&mut sub, 200).await, (1..=200).collect::<Vec<_>>());
     }
 
     #[tokio::test]
     async fn subscription_ends_when_store_is_dropped() {
         let store = InMemoryEventStore::new();
-        let thread = ThreadId::new();
-        fill(&store, thread, 1).await;
-        let mut sub = store.subscribe(thread, 0).await.unwrap();
+        let session = SessionId::new();
+        fill(&store, session, 1).await;
+        let mut sub = store.subscribe(session, 0).await.unwrap();
         drop(store);
         assert!(sub.next().await.is_none());
     }
@@ -251,7 +251,7 @@ mod tests {
     #[tokio::test]
     async fn collect_events_for_stops_at_matching_terminal_event() {
         let store = InMemoryEventStore::new();
-        let thread = ThreadId::new();
+        let session = SessionId::new();
         let (a, b) = (SubmissionId::new(), SubmissionId::new());
         let error = |id| NewEvent {
             id,
@@ -261,10 +261,10 @@ mod tests {
                 message: "x".into(),
             }),
         };
-        store.append(thread, error(a)).await.unwrap();
-        store.append(thread, error(b)).await.unwrap();
-        store.append(thread, new_event(0)).await.unwrap();
-        let mut sub = store.subscribe(thread, 0).await.unwrap();
+        store.append(session, error(a)).await.unwrap();
+        store.append(session, error(b)).await.unwrap();
+        store.append(session, new_event(0)).await.unwrap();
+        let mut sub = store.subscribe(session, 0).await.unwrap();
         let events = sub.collect_events_for(b).await.unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[1].id, b);

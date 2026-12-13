@@ -27,7 +27,7 @@
 
 ## Impact
 
-- 涉及 `tapestry-core/src/agent/`、`middleware/`、公开 re-export、线程装配与自定义 Agent 测试，以及 `docs/architecture.md`。
+- 涉及 `tapestry-core/src/agent/`、`middleware/`、公开 re-export、会话装配与自定义 Agent 测试，以及 `docs/architecture.md`。
 - 下游 Agent 实现及依赖后置钩子逆序的中间件需要迁移；保留按回合创建 Agent 和跨回合共享绑定的模型、工具、中间件。
 - 不新增依赖，不修改 `tapestry-protocol` 线类型、结束原因枚举或外部 adapter 映射。
 - 不实现流式内容缓冲/审查、并行工具、批次中断、自定义工作流步骤、错误路径的 finally 钩子。

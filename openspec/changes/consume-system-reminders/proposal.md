@@ -35,7 +35,7 @@
 ## Impact
 
 - `tapestry-protocol`：`SystemReminderEvent`、`HistoryItem` 改名为 `ConversationItem`，以及相应的 re-export 和 serde 测试。
-- `tapestry-core`：`agent/agent_trait.rs`（`TurnStep`、`TurnContext`、`reasoning_with_hooks`、默认 `forward`）、`middleware`（`HookCtx`、`Middleware` 签名）、`formatter/formatter_trait.rs`（投影与过滤规则）、`recorder.rs`、`projection.rs`、`thread.rs`、`agent/agent_loop.rs`，以及 genai 映射和 mock 模型的测试。
+- `tapestry-core`：`agent/agent_trait.rs`（`TurnStep`、`TurnContext`、`reasoning_with_hooks`、默认 `forward`）、`middleware`（`HookCtx`、`Middleware` 签名）、`formatter/formatter_trait.rs`（投影与过滤规则）、`recorder.rs`、`projection.rs`、`session.rs`、`agent/agent_loop.rs`，以及 genai 映射和 mock 模型的测试。
 - `tapestry-adapter-agui`、`tapestry-adapter-a2a`、`tapestry-adapter-cli`：`SystemReminder` 事件构造方式变化，需要更新测试。
 - 下游的中间件和自定义 Agent：需要迁移 `before_model` / `after_model` 签名和 `TurnStep::CallModel` 的构造。
 - 文档：`docs/architecture.md`、AGENTS 说明。

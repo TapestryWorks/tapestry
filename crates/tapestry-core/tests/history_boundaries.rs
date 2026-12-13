@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use tapestry_core::projection::ConversationProjection;
 use tapestry_core::store::{EventStore, EventSubscription, InMemoryEventStore, SqliteEventStore};
-use tapestry_core::{CoreError, Llm, MockLlm, TapestryThread, ThreadHandle, Tools};
+use tapestry_core::{CoreError, Llm, MockLlm, SessionHandle, TapestrySession, Tools};
 use tapestry_protocol::{
     Command, Event, EventMsg, MemoryCompression, MemoryCompressionMode, ModelRequest,
-    ModelResponse, SubmissionId, ThreadId, ThreadSettings,
+    ModelResponse, SessionId, SessionSettings, SubmissionId,
 };
 
 #[derive(Default)]
@@ -45,14 +45,14 @@ async fn assert_replay<S: EventStore + 'static>(
     writer: Arc<S>,
     open_reader: impl Future<Output = Arc<S>>,
 ) {
-    let session = ThreadId::new();
-    let (thread, handle, first_turn) =
-        TapestryThread::builder(Arc::new(MockLlm), Arc::new(Tools::new()))
+    let session_id = SessionId::new();
+    let (session, handle, first_turn) =
+        TapestrySession::builder(Arc::new(MockLlm), Arc::new(Tools::new()))
             .event_store(writer)
             .start_session(
-                Some(session),
+                Some(session_id),
                 None,
-                ThreadSettings {
+                SessionSettings {
                     memory_compression: Some(MemoryCompression {
                         mode: MemoryCompressionMode::Truncate,
                         trigger_bytes: 512,
@@ -88,13 +88,13 @@ async fn assert_replay<S: EventStore + 'static>(
         .any(|event| tapestry_core::formatter::formatter_trait::event_to_item(event).is_some()));
     drop(events);
     drop(handle);
-    thread.join().await.unwrap();
+    session.join().await.unwrap();
 
     let reader = open_reader.await;
     let model = Arc::new(RecordingModel::default());
-    let (thread, handle, cursor) = TapestryThread::builder(model.clone(), Arc::new(Tools::new()))
+    let (session, handle, cursor) = TapestrySession::builder(model.clone(), Arc::new(Tools::new()))
         .event_store(reader.clone())
-        .prepare_session(Some(session), None)
+        .prepare_session(Some(session_id), None)
         .await
         .unwrap();
     assert_eq!(cursor, last_position);
@@ -108,7 +108,7 @@ async fn assert_replay<S: EventStore + 'static>(
         .unwrap();
     let resumed = submit_turn(&handle, &mut live, "after restart").await;
     assert_eq!(resumed.first().unwrap().log_position, cursor + 1);
-    assert!(resumed.iter().all(|event| event.thread_id == session));
+    assert!(resumed.iter().all(|event| event.session_id == session_id));
     {
         let requests = model.requests.lock().unwrap();
         let [request] = requests.as_slice() else {
@@ -117,16 +117,16 @@ async fn assert_replay<S: EventStore + 'static>(
         assert_eq!(request.events.first().unwrap().log_position, retained_from);
     }
 
-    let restored = reader.read_after(session, 0).await.unwrap();
+    let restored = reader.read_after(session_id, 0).await.unwrap();
     assert_eq!(&restored[..persisted.len()], persisted);
     assert_eq!(&restored[persisted.len()..], resumed);
 
     drop(handle);
-    thread.join().await.unwrap();
+    session.join().await.unwrap();
 }
 
 async fn submit_turn(
-    handle: &ThreadHandle,
+    handle: &SessionHandle,
     events: &mut EventSubscription,
     content: &str,
 ) -> Vec<Event> {
@@ -156,8 +156,8 @@ async fn completed_turn(events: &mut EventSubscription, submission: SubmissionId
     events
 }
 
-fn settings() -> ThreadSettings {
-    ThreadSettings {
+fn settings() -> SessionSettings {
+    SessionSettings {
         model: Some("mock-model".into()),
         include_time_context: Some(false),
         ..Default::default()

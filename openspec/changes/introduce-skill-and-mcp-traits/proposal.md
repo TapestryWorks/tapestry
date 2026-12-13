@@ -25,7 +25,7 @@ Skill 和 MCP 目前没有抽象：skill 只能从本地目录读取，MCP 只�
 
 ## Impact
 
-- `crates/tapestry-core/src/skills.rs`、`mcp.rs`、`tool.rs`、`agent/agent_trait.rs`、`thread.rs`（builder 注入 skill 集合）、`lib.rs`
+- `crates/tapestry-core/src/skills.rs`、`mcp.rs`、`tool.rs`、`agent/agent_trait.rs`、`session.rs`（builder 注入 skill 集合）、`lib.rs`
 - `crates/tapestry-cli/src/config.rs`
 - `docs/architecture.md`
 - 是 `add-agent-engine` 的前置 change

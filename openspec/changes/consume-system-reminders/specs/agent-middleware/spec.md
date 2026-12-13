@@ -45,8 +45,8 @@
 - **THEN** 提醒事件在 `TokenCount` 之前记录，且不会在下一回合送达
 
 ### Requirement: 钩子不能写入其他事件
-钩子上下文 SHALL 仅提供写入系统提醒的能力，MUST NOT 暴露事件记录器，也 MUST NOT 允许钩子写入其他类型的事件。提醒记录失败 SHALL 按现有线程边界规则终止当前提交。
+钩子上下文 SHALL 仅提供写入系统提醒的能力，MUST NOT 暴露事件记录器，也 MUST NOT 允许钩子写入其他类型的事件。提醒记录失败 SHALL 按现有会话边界规则终止当前提交。
 
 #### Scenario: 记录提醒失败
 - **WHEN** 钩子写入的提醒在记录时事件存储追加失败
-- **THEN** 不再发起模型请求，线程记录关联原提交的 `Error`，没有 `TurnComplete`
+- **THEN** 不再发起模型请求，会话记录关联原提交的 `Error`，没有 `TurnComplete`

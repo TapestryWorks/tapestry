@@ -46,7 +46,7 @@ macro_rules! id_type {
     };
 }
 
-id_type!(ThreadId);
+id_type!(SessionId);
 id_type!(TurnId);
 id_type!(SubmissionId);
 // Identifies the assistant message produced by one model output; links its
@@ -94,9 +94,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn thread_id_roundtrip() {
-        let id = ThreadId::new();
-        let parsed: ThreadId = id.to_string().parse().expect("parse");
+    fn session_id_roundtrip() {
+        let id = SessionId::new();
+        let parsed: SessionId = id.to_string().parse().expect("parse");
         assert_eq!(id, parsed);
     }
 

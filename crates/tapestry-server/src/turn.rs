@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use futures_util::{stream, Stream};
-use tapestry_core::{CoreError, EventStore, EventSubscription, InMemoryEventStore, TapestryThread};
-use tapestry_protocol::{Command, Event, EventMsg, SubmissionId, ThreadId, ThreadSettings};
+use tapestry_core::{
+    CoreError, EventStore, EventSubscription, InMemoryEventStore, TapestrySession,
+};
+use tapestry_protocol::{Command, Event, EventMsg, SessionId, SessionSettings, SubmissionId};
 use tokio::task::{AbortHandle, JoinError, JoinHandle};
 
 use crate::{ApiError, ServerState};
@@ -10,7 +12,7 @@ use crate::{ApiError, ServerState};
 pub(crate) struct Turn {
     events: EventSubscription,
     submission: SubmissionId,
-    pub(crate) thread_id: ThreadId,
+    pub(crate) session_id: SessionId,
     abort: AbortOnDrop,
     worker: JoinHandle<Result<(), JoinError>>,
     // The in-memory subscription holds a weak reference. Keep the final events
@@ -34,16 +36,16 @@ impl Drop for AbortOnDrop {
 impl ServerState {
     pub(crate) async fn start(&self, command: Command) -> Result<Turn, ApiError> {
         let store = Arc::new(InMemoryEventStore::new());
-        let builder = self.engine.thread_builder(None).map_err(core_failure)?;
-        let (thread, handle) = builder.event_store(store.clone()).spawn();
-        self.submit_turn(thread, handle, command, 0, store, false)
+        let builder = self.engine.session_builder(None).map_err(core_failure)?;
+        let (session, handle) = builder.event_store(store.clone()).spawn();
+        self.submit_turn(session, handle, command, 0, store, false)
             .await
     }
 
     pub(crate) async fn start_native(
         &self,
         command: Command,
-        session: Option<ThreadId>,
+        session: Option<SessionId>,
         principal: Option<String>,
     ) -> Result<Turn, ApiError> {
         let Command::StartTurn { turn_id, .. } = &command else {
@@ -56,20 +58,20 @@ impl ServerState {
             self.store.clone(),
             &namespace,
         ));
-        let builder = self.engine.thread_builder(None).map_err(core_failure)?;
-        let (thread, handle, cursor) = builder
+        let builder = self.engine.session_builder(None).map_err(core_failure)?;
+        let (session, handle, cursor) = builder
             .event_store(store.clone())
             .prepare_session(session, *turn_id)
             .await
             .map_err(core_failure)?;
-        self.submit_turn(thread, handle, command, cursor, store, true)
+        self.submit_turn(session, handle, command, cursor, store, true)
             .await
     }
 
     async fn submit_turn(
         &self,
-        thread: TapestryThread,
-        handle: tapestry_core::ThreadHandle,
+        session: TapestrySession,
+        handle: tapestry_core::SessionHandle,
         command: Command,
         cursor: u64,
         store: Arc<dyn EventStore>,
@@ -77,25 +79,25 @@ impl ServerState {
     ) -> Result<Turn, ApiError> {
         // A native session is durable work, independent of the SSE connection.
         // A2A preserves its existing cancellation semantics.
-        let abort = AbortOnDrop((!native).then(|| thread.abort_handle()));
-        let thread_id = thread.thread_id();
+        let abort = AbortOnDrop((!native).then(|| session.abort_handle()));
+        let session_id = session.session_id();
         let events = handle.subscribe(cursor).await.map_err(core_failure)?;
         // Deployment configuration (model, system prompt, ...) now lives in
         // the engine's `EngineConfig.defaults`; an empty settings update only
-        // completes the thread's configuration gate.
+        // completes the session's configuration gate.
         handle
             .submit(Command::UpdateSettings {
-                settings: ThreadSettings::default(),
+                settings: SessionSettings::default(),
             })
             .await
             .map_err(core_failure)?;
         let submission = handle.submit(command).await.map_err(core_failure)?;
         drop(handle);
-        let worker = tokio::spawn(thread.join());
+        let worker = tokio::spawn(session.join());
         Ok(Turn {
             events,
             submission,
-            thread_id,
+            session_id,
             abort,
             worker,
             store,
@@ -145,7 +147,7 @@ impl Turn {
                     event = self.events.next() => event,
                     outcome = &mut self.worker => {
                         if matches!(&outcome, Ok(Ok(()))) {
-                            self.tail = Some(self.store.read_after(self.thread_id, self.cursor).await.map_err(core_failure)?.into_iter());
+                            self.tail = Some(self.store.read_after(self.session_id, self.cursor).await.map_err(core_failure)?.into_iter());
                             continue;
                         }
                         if !matches!(&outcome, Ok(Err(error)) if error.is_cancelled()) {
@@ -161,7 +163,7 @@ impl Turn {
             self.cursor = event.log_position;
             if event.id == self.submission {
                 if let EventMsg::Error(error) = &mut event.msg {
-                    tracing::warn!(submission_id = %event.id, thread_id = %event.thread_id, "agent turn failed");
+                    tracing::warn!(submission_id = %event.id, session_id = %event.session_id, "agent turn failed");
                     error.message = "agent turn failed".into();
                 }
                 return Ok(event);

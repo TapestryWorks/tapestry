@@ -4,8 +4,8 @@
 
 - 提醒目前的唯一入口是 `TurnStep::CallModel.reminder: Option<SystemReminder>`。`Agent::prepare_request` 先记录 `ModelRequestStarted`，再记录 `SystemReminder{iteration, reminder}`，然后读取事件快照组装 `ModelRequest`，只有 `reasoning_with_hooks` 调用它。
 - `HistoryProjection`（`formatter/formatter_trait.rs`，`projection.rs` 中有兼容的 re-export）把提醒保存在 `items` 中原来的位置。`Formatter::history_items_to_messages` 只发送最后一个 User/Assistant/ToolResult 之后的提醒；`fill_missing_tool_results` 需要专门计算位置，把补全结果插到尾部提醒之前。
-- `HookCtx<'a>` 只读，包含 `thread_id`、`turn_id`、`iteration` 和 `config`。`before_model(&mut ModelRequest)` 和 `after_model(&mut ModelResponse)` 可以改写数据，`validate_model_request` 用来防止重新开启工具或修改迭代序号。目前只有测试代码会改写请求或响应。
-- `Recorder` 是唯一的写入入口：先追加到 store，再 `apply` 到投影。线程恢复时用 `fold` 重建投影。`agent_loop.rs` 用 `recorder.history()` 判断时间上下文基线。
+- `HookCtx<'a>` 只读，包含 `session_id`、`turn_id`、`iteration` 和 `config`。`before_model(&mut ModelRequest)` 和 `after_model(&mut ModelResponse)` 可以改写数据，`validate_model_request` 用来防止重新开启工具或修改迭代序号。目前只有测试代码会改写请求或响应。
+- `Recorder` 是唯一的写入入口：先追加到 store，再 `apply` 到投影。会话恢复时用 `fold` 重建投影。`agent_loop.rs` 用 `recorder.history()` 判断时间上下文基线。
 
 ## Goals / Non-Goals
 

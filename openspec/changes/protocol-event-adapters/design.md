@@ -2,7 +2,7 @@
 
 ## Context
 
-前置条件：`event-sourced-thread-history` 和 `streaming-assistant-output` 已完成。事件信封包含 `log_position`、`thread_id`、`turn_id`、`timestamp_ms`；助手消息有 Start、Delta、`AssistantMessage` 三种事件，并共享 `message_id`；消费方通过 `EventSubscription` 按序读取单个线程的事件。
+前置条件：`event-sourced-thread-history` 和 `streaming-assistant-output` 已完成。事件信封包含 `log_position`、`session_id`、`turn_id`、`timestamp_ms`；助手消息有 Start、Delta、`AssistantMessage` 三种事件，并共享 `message_id`；消费方通过 `EventSubscription` 按序读取单个会话的事件。
 
 外部协议版本：
 - **AG-UI 1.0**（docs.ag-ui.com/spec/1.0/schema）：`type` 取值为 SCREAMING_SNAKE，字段为 camelCase，`timestamp` 是 Unix 毫秒整数。
@@ -17,7 +17,7 @@
 **Non-Goals:**
 - 不做入站转换（AG-UI `RunAgentInput`、A2A `SendMessage` → `Command`）。
 - 不做传输层（SSE、JSON-RPC 信封、HTTP 服务）、不做 Agent Card，也不提供 MESSAGES_SNAPSHOT/STATE_* 等快照类事件。
-- 不做跨线程聚合：一个转换器实例只处理一个线程。
+- 不做跨会话聚合：一个转换器实例只处理一个会话。
 
 ## Decisions
 
@@ -81,7 +81,7 @@ pub trait EventAdapter {
 
 | Tapestry | A2A `StreamResponse` |
 |---|---|
-| TurnStarted | `task{id:turn_id, contextId:thread_id, status:{state:WORKING}}` |
+| TurnStarted | `task{id:turn_id, contextId:session_id, status:{state:WORKING}}` |
 | AssistantMessageDelta | `artifactUpdate{artifact{artifactId:message_id, parts:[{text}]}, append: 是否为非首块, lastChunk:false}` |
 | AssistantMessage(有文本) | `artifactUpdate{..., parts:[{text:完整文本}], append:false, lastChunk:true}` |
 | TurnComplete | `statusUpdate{status:{state:COMPLETED}}` |

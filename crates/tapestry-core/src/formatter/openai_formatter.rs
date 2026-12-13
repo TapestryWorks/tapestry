@@ -12,9 +12,10 @@ mod tests {
     use genai::chat::ChatMessage;
     use tapestry_protocol::{
         AssistantMessageEvent, ConversationItem, EnvironmentContext,
-        EnvironmentContextUpdatedEvent, Event, EventMsg, MessageId, SubmissionId, SystemReminder,
-        SystemReminderEvent, ThreadId, ToolCall, ToolCallEndEvent, ToolCallId, ToolCallStatus,
-        ToolResult, TurnAbortReason, TurnAbortedEvent, TurnStartedEvent, UserMessageEvent,
+        EnvironmentContextUpdatedEvent, Event, EventMsg, MessageId, SessionId, SubmissionId,
+        SystemReminder, SystemReminderEvent, ToolCall, ToolCallEndEvent, ToolCallId,
+        ToolCallStatus, ToolResult, TurnAbortReason, TurnAbortedEvent, TurnStartedEvent,
+        UserMessageEvent,
     };
 
     fn event(
@@ -25,7 +26,7 @@ mod tests {
         Event {
             id: SubmissionId::new(),
             log_position,
-            thread_id: ThreadId::new(),
+            session_id: SessionId::new(),
             turn_id,
             timestamp_ms: 0,
             msg,

@@ -9,7 +9,7 @@ core 中有三个表示“模型”的名字：`ChatModel`（`AgentLoop` 实际�
 - 新增 `tapestry_core::model::llm_trait::Llm`（crate 根导出 `Llm`），保持 `complete` 与默认包装 `complete` 的 `stream` 两个方法，语义与现有 `ChatModel` 相同。
 - **BREAKING** 删除 `ChatModel`、`ResponseModel` 两个 trait，以及 `ModelClient`、`MockModelClient` 别名。
 - `OpenAiChatModel`、`OpenAiResponseModel`、`GenaiModelClient` 及 mock 实现都直接实现 `Llm`。两个 mock 合并为 `MockLlm`，保留 `tool:echo` 等确定性行为。
-- `AgentLoop`、`AgentDeps`、`ThreadBuilder`、`TapestryThread::spawn*`、CLI、server、adapter 集成测试和示例全部改为使用 `Arc<dyn Llm>`。
+- `AgentLoop`、`AgentDeps`、`SessionBuilder`、`TapestrySession::spawn*`、CLI、server、adapter 集成测试和示例全部改为使用 `Arc<dyn Llm>`。
 - 更新 `docs/architecture.md` 与 `AGENTS.md` 中的相关名称。
 
 ## Capabilities
@@ -24,7 +24,7 @@ core 中有三个表示“模型”的名字：`ChatModel`（`AgentLoop` 实际�
 
 ## Impact
 
-- `crates/tapestry-core/src/model/**`、`agent/**`、`thread.rs`、`memory.rs`、`telemetry.rs`、`mcp.rs`、`lib.rs`、`examples/minimal_turn.rs`、`tests/history_boundaries.rs`
+- `crates/tapestry-core/src/model/**`、`agent/**`、`session.rs`、`memory.rs`、`telemetry.rs`、`mcp.rs`、`lib.rs`、`examples/minimal_turn.rs`、`tests/history_boundaries.rs`
 - `crates/tapestry-server`、`crates/tapestry-cli`、两个 adapter 的集成测试
 - 公开 API 破坏性改名，线格式不变
 - 是 `add-agent-engine` 的前置 change

@@ -4,9 +4,9 @@ Native `POST /msg` accepts optional UUID `session_id` and `task_id`.
 An omitted session creates a new session; an omitted task creates a new task.
 A task (including the legacy `turn_id` alias) requires a session. If both
 task fields are provided, they must match. Events retain the public IDs in
-`thread_id` and `turn_id`.
+`session_id` and `turn_id`.
 
-The managed API (`ThreadBuilder::prepare_session` / `start_session`) acquires
+The managed API (`SessionBuilder::prepare_session` / `start_session`) acquires
 a session execution lease before restoring the event log. The lease is held
 until the worker and any outstanding SQLite appends finish. Concurrent turns
 in the same agent session return conflict. Native SSE disconnect does not

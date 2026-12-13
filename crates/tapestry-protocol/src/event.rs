@@ -1,20 +1,20 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    EnvironmentContext, FinishReason, MessageId, SubmissionId, SystemReminder, ThreadId,
+    EnvironmentContext, FinishReason, MessageId, SessionId, SubmissionId, SystemReminder,
     TokenUsage, ToolCallId, TurnId,
 };
 use crate::tool::{ToolCall, ToolResult};
 
-/// One entry of a thread's event log — the single source of truth for what the
+/// One entry of a session's event log — the single source of truth for what the
 /// agent did. Consumers pick the events they need.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     /// Submission id this event correlates with.
     pub id: SubmissionId,
-    /// Position in the thread's log, starting at 1 and assigned by the store.
+    /// Position in the session's log, starting at 1 and assigned by the store.
     pub log_position: u64,
-    pub thread_id: ThreadId,
+    pub session_id: SessionId,
     /// Turn this event belongs to; absent for events outside any turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<TurnId>,
@@ -60,7 +60,7 @@ pub struct ErrorEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionConfiguredEvent {
-    pub thread_id: ThreadId,
+    pub session_id: SessionId,
     pub model: String,
 }
 
@@ -232,7 +232,7 @@ mod tests {
         Event {
             id: SubmissionId::new(),
             log_position: 7,
-            thread_id: ThreadId::new(),
+            session_id: SessionId::new(),
             turn_id,
             timestamp_ms: 1_700_000_000_000,
             msg,
@@ -266,7 +266,7 @@ mod tests {
         for key in [
             "id",
             "log_position",
-            "thread_id",
+            "session_id",
             "turn_id",
             "timestamp_ms",
             "msg",
@@ -285,7 +285,7 @@ mod tests {
         let event = envelope(
             None,
             EventMsg::SessionConfigured(SessionConfiguredEvent {
-                thread_id: ThreadId::new(),
+                session_id: SessionId::new(),
                 model: "mock".into(),
             }),
         );

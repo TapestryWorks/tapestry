@@ -55,7 +55,7 @@ pub(crate) async fn drive_turn(
     if history_recall {
         Arc::make_mut(&mut tools).register(Arc::new(RecallHistoryTool::new(
             recorder.event_store().clone(),
-            recorder.thread_id(),
+            recorder.session_id(),
             turn_start.log_position,
         )));
     }
@@ -75,7 +75,7 @@ mod tests {
     use serde_json::Value;
     use tapestry_protocol::{
         ConversationItem, EnvironmentContext, Event, FinishReason, MessageId, ModelRequest,
-        ModelResponse, ModelStreamItem, SubmissionId, SystemReminder, ThreadId, TokenUsage,
+        ModelResponse, ModelStreamItem, SessionId, SubmissionId, SystemReminder, TokenUsage,
         ToolCall, ToolCallId, ToolCallStatus, ToolResult, ToolSpec,
     };
 
@@ -352,7 +352,7 @@ mod tests {
         async fn after_turn(&self, ctx: &HookCtx<'_>) -> Result<(), CoreError> {
             self.record("after_turn");
             if let (Some(store), Some(seen)) = (&self.event_store, &self.turn_complete_seen) {
-                let events = store.read_after(ctx.thread_id, 0).await?;
+                let events = store.read_after(ctx.session_id, 0).await?;
                 seen.store(
                     events.iter().any(|event| {
                         matches!(
@@ -716,7 +716,7 @@ mod tests {
         store: Arc<dyn EventStore>,
         recorder: Recorder,
         config: AgentConfig,
-        thread: ThreadId,
+        session: SessionId,
     }
 
     impl Harness {
@@ -726,14 +726,14 @@ mod tests {
             config: AgentConfig,
             store: Arc<dyn EventStore>,
         ) -> Self {
-            let thread = ThreadId::new();
+            let session = SessionId::new();
             Self {
                 agent: AgentEngine::builder(model).tool_registry(&registry()),
-                recorder: Recorder::new(store.clone(), clock.clone(), thread),
+                recorder: Recorder::new(store.clone(), clock.clone(), session),
                 clock,
                 store,
                 config,
-                thread,
+                session,
             }
         }
 
@@ -754,7 +754,7 @@ mod tests {
         }
 
         async fn log(&self) -> Vec<Event> {
-            self.store.read_after(self.thread, 0).await.unwrap()
+            self.store.read_after(self.session, 0).await.unwrap()
         }
 
         async fn turn(
@@ -765,7 +765,7 @@ mod tests {
             let sid = SubmissionId::new();
             self.recorder.begin_submission(sid);
             let result = self.forward(message, None).await;
-            let events = self.store.read_after(self.thread, before).await.unwrap();
+            let events = self.store.read_after(self.session, before).await.unwrap();
             (result, events, sid)
         }
 
@@ -914,7 +914,7 @@ mod tests {
         assert!(turn_id.is_some());
         assert!(events
             .iter()
-            .all(|e| e.id == sid && e.turn_id == turn_id && e.thread_id == h.thread));
+            .all(|e| e.id == sid && e.turn_id == turn_id && e.session_id == h.session));
 
         let (begin, end) = events.iter().fold((None, None), |acc, e| match &e.msg {
             EventMsg::ToolCallBegin(b) => (Some(b.tool_call_id.clone()), acc.1),

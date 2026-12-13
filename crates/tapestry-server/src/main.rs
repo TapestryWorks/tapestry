@@ -5,7 +5,7 @@ use clap::Parser;
 use tapestry_core::{
     AgentEngine, AgentProfile, EngineConfig, GenaiProviderConfig, Llm, MockLlm, OpenAiChatModel,
 };
-use tapestry_protocol::ThreadSettings;
+use tapestry_protocol::SessionSettings;
 use tapestry_server::{router_with_agent_store, Protocol, ServerConfig};
 use tokio::net::TcpListener;
 use url::Url;
@@ -115,7 +115,7 @@ async fn main() -> Result<()> {
         .context("build agent engine")?;
     let config = ServerConfig {
         protocols: args.protocol,
-        settings: ThreadSettings::default(),
+        settings: SessionSettings::default(),
         base_url,
     };
     tracing::info!(%address, protocols = ?config.protocols, "Tapestry server listening");

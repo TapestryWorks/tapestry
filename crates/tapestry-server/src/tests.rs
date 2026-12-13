@@ -22,7 +22,7 @@ async fn with_model(protocols: Vec<Protocol>, model: Arc<dyn Llm>) -> Router {
     router(
         ServerConfig {
             protocols,
-            settings: ThreadSettings {
+            settings: SessionSettings {
                 model: Some("mock-model".into()),
                 include_time_context: Some(false),
                 ..Default::default()
@@ -123,7 +123,7 @@ async fn native_stream_returns_only_events_for_the_requested_turn() {
         json!({
             "type": "start_turn",
             "content": "hello",
-            "session_id": ThreadId::new(),
+            "session_id": SessionId::new(),
             "turn_id": turn_id
         }),
     );
@@ -689,9 +689,9 @@ async fn native_session_routes_turn_events() {
             .collect()
     }
     let first = events(send(json!({})).await.unwrap()).await;
-    let session = first[0].thread_id;
+    let session = first[0].session_id;
     let second = events(send(json!({"session_id":session})).await.unwrap()).await;
-    assert_eq!(second[0].thread_id, session);
+    assert_eq!(second[0].session_id, session);
     assert_ne!(first[0].turn_id, second[0].turn_id);
     assert!(second[0].log_position > first.last().unwrap().log_position);
     let task = TurnId::new();
@@ -703,7 +703,7 @@ async fn native_session_routes_turn_events() {
     .await;
     assert!(third
         .iter()
-        .all(|e| e.thread_id == session && e.turn_id == Some(task)));
+        .all(|e| e.session_id == session && e.turn_id == Some(task)));
     assert_eq!(
         send(json!({"task_id":task})).await.unwrap().status(),
         StatusCode::BAD_REQUEST
@@ -720,7 +720,7 @@ async fn native_session_routes_turn_events() {
 fn native_config() -> ServerConfig {
     ServerConfig {
         protocols: vec![Protocol::Msg],
-        settings: ThreadSettings {
+        settings: SessionSettings {
             model: Some("mock-model".into()),
             include_time_context: Some(false),
             ..Default::default()
@@ -729,7 +729,7 @@ fn native_config() -> ServerConfig {
     }
 }
 
-fn native_request(session: ThreadId, task: TurnId) -> Request<Body> {
+fn native_request(session: SessionId, task: TurnId) -> Request<Body> {
     post_msg(
         "/msg",
         json!({
@@ -742,7 +742,7 @@ fn native_request(session: ThreadId, task: TurnId) -> Request<Body> {
 #[tokio::test]
 async fn native_rejects_legacy_task_without_session_and_duplicate_task() {
     let app = app(vec![Protocol::Msg]).await;
-    let session = ThreadId::new();
+    let session = SessionId::new();
     let task = TurnId::new();
     let response = app
         .clone()
@@ -768,7 +768,7 @@ async fn native_rejects_legacy_task_without_session_and_duplicate_task() {
 async fn native_disconnect_keeps_execution_and_lease_until_worker_finishes() {
     let model = Arc::new(ControlledModel::default());
     let app = with_model(vec![Protocol::Msg], model.clone()).await;
-    let session = ThreadId::new();
+    let session = SessionId::new();
     let task = TurnId::new();
     let response = app
         .clone()
@@ -820,7 +820,7 @@ async fn native_principals_and_agent_namespaces_are_isolated_across_reopen() {
     let path = dir.path().join("events.sqlite");
     let model = Arc::new(RecordingModel::default());
     let engine = AgentEngine::builder(model.clone()).build().await.unwrap();
-    let session = ThreadId::new();
+    let session = SessionId::new();
     let task = TurnId::new();
     for (agent, owner, task) in [
         ("parent", "alice", task),
@@ -848,7 +848,7 @@ async fn native_principals_and_agent_namespaces_are_isolated_across_reopen() {
             .collect();
         assert!(events
             .iter()
-            .all(|event| event.thread_id == session && event.turn_id == Some(task)));
+            .all(|event| event.session_id == session && event.turn_id == Some(task)));
     }
     let calls = model.0.lock().unwrap();
     assert_eq!(

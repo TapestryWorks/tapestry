@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use tapestry_protocol::{MemoryCompression, ThreadSettings};
+use tapestry_protocol::{MemoryCompression, SessionSettings};
 
 use crate::error::CoreError;
 
@@ -14,7 +14,7 @@ use super::tool_filter::{SkillFilter, ToolFilter};
 /// agent profile (which also carries the global tool/skill filters), and
 /// named agent profiles. Deserializable from YAML; every field defaults to empty/absent.
 ///
-/// Precedence, outer over inner: selected profile > `defaults` > thread
+/// Precedence, outer over inner: selected profile > `defaults` > session
 /// `UpdateSettings` > built-in values. Settings fields are overridden layer by
 /// layer; `tool_filters`/`skill_filters` instead accumulate across the
 /// `defaults` and profile layers (allow lists unioned, deny lists unioned).
@@ -75,8 +75,8 @@ pub struct AgentProfile {
 
 impl AgentProfile {
     /// The agent fields of this profile, as a partial [`crate::AgentConfig`] update.
-    pub(crate) fn settings(&self) -> ThreadSettings {
-        ThreadSettings {
+    pub(crate) fn settings(&self) -> SessionSettings {
+        SessionSettings {
             model: self.model.clone(),
             system_prompt: self.system_prompt.clone(),
             max_tool_iterations: self.max_tool_iterations,

@@ -11,7 +11,7 @@ use tapestry_core::{
     AgentEngine, AgentProfile, EngineConfig, EventSubscription, GenaiProviderConfig,
     MemoryCompression, MemoryCompressionMode, OpenAiChatModel, TraceDestination, TraceReporter,
 };
-use tapestry_protocol::{Command, EventAdapter, EventMsg, SubmissionId, ThreadSettings};
+use tapestry_protocol::{Command, EventAdapter, EventMsg, SessionSettings, SubmissionId};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -164,7 +164,7 @@ async fn run(args: Args) -> Result<()> {
                 .then_some(&mut diagnostics as &mut dyn Write),
         },
         reporter,
-        ThreadSettings {
+        SessionSettings {
             memory_compression: compression,
             personal_memory: args.personal_memory.then_some(true),
             ..Default::default()
@@ -187,7 +187,7 @@ async fn run_session(
     cwd: &std::path::Path,
     mut output: SessionOutput<'_>,
     reporter: Option<TraceReporter>,
-    settings: ThreadSettings,
+    settings: SessionSettings,
 ) -> Result<()> {
     let client = OpenAiChatModel::from_config(&provider).context("initialize chat model")?;
     let skills = agent_config.skills().context("load agent skills")?;
@@ -219,9 +219,9 @@ async fn run_session(
     }
     let engine = engine_builder.build().await.context("build agent engine")?;
     let builder = engine
-        .thread_builder(profile_name.as_deref())
-        .context("start thread from agent engine")?;
-    let (thread, handle) = builder.spawn();
+        .session_builder(profile_name.as_deref())
+        .context("start session from agent engine")?;
+    let (session, handle) = builder.spawn();
     let result = async {
         let mut events = handle.subscribe(0).await?;
         let mut adapter = CliEventAdapter::new();
@@ -270,7 +270,7 @@ async fn run_session(
 
     if let Some(reporter) = reporter {
         drop(handle);
-        let worker_result = thread.join().await;
+        let worker_result = session.join().await;
         reporter.flush().await;
         worker_result.context("wait for agent trace submission")?;
     }
@@ -488,7 +488,7 @@ mod tests {
                             .then_some(&mut diagnostics as &mut dyn Write),
                     },
                     None,
-                    ThreadSettings {
+                    SessionSettings {
                         personal_memory: args.personal_memory.then_some(true),
                         ..Default::default()
                     },

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use tapestry_protocol::{
-    Event, ModelResponse, SystemReminder, ThreadId, ToolCall, ToolResult, TurnId,
+    Event, ModelResponse, SessionId, SystemReminder, ToolCall, ToolResult, TurnId,
 };
 
 use crate::agent::AgentConfig;
@@ -19,7 +19,7 @@ pub(crate) enum AuxiliaryModelCall {
 /// Context shared by middleware hooks. It is read-only except for
 /// [`HookCtx::remind`], the only way a hook can add to the event log.
 pub struct HookCtx<'a> {
-    pub thread_id: ThreadId,
+    pub session_id: SessionId,
     pub turn_id: TurnId,
     /// Present for model and tool hooks; absent for turn hooks.
     pub iteration: Option<u32>,
@@ -31,13 +31,13 @@ pub struct HookCtx<'a> {
 impl<'a> HookCtx<'a> {
     /// Create a context with its own reminder queue.
     pub fn new(
-        thread_id: ThreadId,
+        session_id: SessionId,
         turn_id: TurnId,
         iteration: Option<u32>,
         config: &'a AgentConfig,
     ) -> Self {
         Self::with_queue(
-            thread_id,
+            session_id,
             turn_id,
             iteration,
             config,
@@ -46,14 +46,14 @@ impl<'a> HookCtx<'a> {
     }
 
     pub(crate) fn with_queue(
-        thread_id: ThreadId,
+        session_id: SessionId,
         turn_id: TurnId,
         iteration: Option<u32>,
         config: &'a AgentConfig,
         reminders: Arc<ReminderQueue>,
     ) -> Self {
         Self {
-            thread_id,
+            session_id,
             turn_id,
             iteration,
             config,
@@ -159,7 +159,7 @@ pub trait Middleware: Send + Sync {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use tapestry_protocol::{ModelResponse, ThreadId, TokenUsage, ToolCall, ToolCallId, TurnId};
+    use tapestry_protocol::{ModelResponse, SessionId, TokenUsage, ToolCall, ToolCallId, TurnId};
 
     use super::*;
 
@@ -204,7 +204,7 @@ mod tests {
     #[tokio::test]
     async fn unimplemented_hooks_are_noops() {
         let config = AgentConfig::default();
-        let ctx = HookCtx::new(ThreadId::new(), TurnId::new(), Some(0), &config);
+        let ctx = HookCtx::new(SessionId::new(), TurnId::new(), Some(0), &config);
         let response = ModelResponse {
             content: Some("hello".into()),
             tool_calls: Vec::new(),
@@ -235,7 +235,7 @@ mod tests {
     #[tokio::test]
     async fn hooks_queue_reminders_in_order() {
         let config = AgentConfig::default();
-        let ctx = HookCtx::new(ThreadId::new(), TurnId::new(), Some(0), &config);
+        let ctx = HookCtx::new(SessionId::new(), TurnId::new(), Some(0), &config);
         Reminding.before_model(&ctx, &[]).await.unwrap();
         assert_eq!(
             ctx.reminders.drain(),
@@ -247,7 +247,7 @@ mod tests {
     #[tokio::test]
     async fn only_after_step_implementation_is_sufficient() {
         let config = AgentConfig::default();
-        let ctx = HookCtx::new(ThreadId::new(), TurnId::new(), Some(0), &config);
+        let ctx = HookCtx::new(SessionId::new(), TurnId::new(), Some(0), &config);
         let middleware = StepHook;
         let mut next = TurnStep::CallModel { allow_tools: true };
         middleware

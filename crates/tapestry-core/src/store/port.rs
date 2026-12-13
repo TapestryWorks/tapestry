@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use tapestry_protocol::{Event, EventMsg, SubmissionId, ThreadId, TurnId};
+use tapestry_protocol::{Event, EventMsg, SessionId, SubmissionId, TurnId};
 
 use crate::error::CoreError;
 
@@ -21,12 +21,12 @@ impl SessionLease {
     }
 }
 
-pub(super) fn process_lease(thread: ThreadId) -> Result<SessionLease, CoreError> {
+pub(super) fn process_lease(session: SessionId) -> Result<SessionLease, CoreError> {
     use std::collections::HashSet;
     use std::sync::{Mutex, OnceLock};
 
-    static ACTIVE: OnceLock<Mutex<HashSet<ThreadId>>> = OnceLock::new();
-    struct Guard(ThreadId);
+    static ACTIVE: OnceLock<Mutex<HashSet<SessionId>>> = OnceLock::new();
+    struct Guard(SessionId);
     impl Drop for Guard {
         fn drop(&mut self) {
             if let Some(active) = ACTIVE.get() {
@@ -40,10 +40,10 @@ pub(super) fn process_lease(thread: ThreadId) -> Result<SessionLease, CoreError>
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| CoreError::EventStore("session lease lock poisoned".into()))?;
-    if !active.insert(thread) {
+    if !active.insert(session) {
         return Err(CoreError::TurnInProgress);
     }
-    Ok(SessionLease::new(Guard(thread)))
+    Ok(SessionLease::new(Guard(session)))
 }
 
 /// An event before the store assigns its position in the log.
@@ -55,35 +55,35 @@ pub struct NewEvent {
     pub msg: EventMsg,
 }
 
-/// Append-only, per-thread event log. Persistent backends must allocate positions
+/// Append-only, per-session event log. Persistent backends must allocate positions
 /// and commit events atomically, including when multiple writers share a log.
 #[async_trait]
 pub trait EventStore: Send + Sync {
     /// Acquire exclusive managed execution for a session. Remote backends must
     /// override this with a cross-process lease and keep it alive during writes.
-    async fn acquire_session(&self, thread: ThreadId) -> Result<SessionLease, CoreError> {
-        process_lease(thread)
+    async fn acquire_session(&self, session: SessionId) -> Result<SessionLease, CoreError> {
+        process_lease(session)
     }
 
     /// Persistent backends with detached writes must retain the lease until the
     /// write has actually finished, even if the calling future is cancelled.
     async fn append_leased(
         &self,
-        thread: ThreadId,
+        session: SessionId,
         event: NewEvent,
         lease: Option<SessionLease>,
     ) -> Result<Event, CoreError> {
         let _lease = lease;
-        self.append(thread, event).await
+        self.append(session, event).await
     }
 
-    /// Append `event`, assigning the next log position (starting at 1) of `thread`.
-    async fn append(&self, thread: ThreadId, event: NewEvent) -> Result<Event, CoreError>;
+    /// Append `event`, assigning the next log position (starting at 1) of `session`.
+    async fn append(&self, session: SessionId, event: NewEvent) -> Result<Event, CoreError>;
 
-    /// Stored events of `thread` with `log_position > after_log_position`, in order.
+    /// Stored events of `session` with `log_position > after_log_position`, in order.
     async fn read_after(
         &self,
-        thread: ThreadId,
+        session: SessionId,
         after_log_position: u64,
     ) -> Result<Vec<Event>, CoreError>;
 
@@ -92,12 +92,12 @@ pub trait EventStore: Send + Sync {
     /// Persistent backends can override this default to page through an index.
     async fn read_before(
         &self,
-        thread: ThreadId,
+        session: SessionId,
         before_log_position: u64,
         limit: usize,
     ) -> Result<Vec<Event>, CoreError> {
         Ok(self
-            .read_after(thread, 0)
+            .read_after(session, 0)
             .await?
             .into_iter()
             .rev()
@@ -109,7 +109,7 @@ pub trait EventStore: Send + Sync {
     /// Replay events with `log_position > after_log_position`, then follow newly appended ones.
     async fn subscribe(
         &self,
-        thread: ThreadId,
+        session: SessionId,
         after_log_position: u64,
     ) -> Result<EventSubscription, CoreError>;
 }
@@ -121,7 +121,7 @@ pub trait SubscriptionSource: Send {
     async fn next(&mut self) -> Option<Result<Event, CoreError>>;
 }
 
-/// One subscriber's ordered view of a thread's event log.
+/// One subscriber's ordered view of a session's event log.
 pub struct EventSubscription {
     source: Box<dyn SubscriptionSource>,
 }

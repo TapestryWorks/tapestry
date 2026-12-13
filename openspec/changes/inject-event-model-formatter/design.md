@@ -27,7 +27,7 @@
 
 `ModelRequest.history: Vec<HistoryItem>` 改为 `events: Vec<Event>`，保留其余字段。`model` 协议依赖 `event`，但 `event` 不反向依赖 `model`，维持协议分层。
 
-Recorder 提供异步事件快照读取，使用其已有 store 和 thread ID 读取从日志起点开始的事件。AgentLoop 在写入 `ModelRequestStarted` 和可选 `SystemReminder` 后获取快照，再调用模型；后续追加不会改变已构造的值。当前线程串行处理提交，不需要增加长期事件副本或并发快照设施。读取失败按现有 `CoreError::EventStore` 传播至提交边界，不能回退为空事件或旧 history。
+Recorder 提供异步事件快照读取，使用其已有 store 和 session ID 读取从日志起点开始的事件。AgentLoop 在写入 `ModelRequestStarted` 和可选 `SystemReminder` 后获取快照，再调用模型；后续追加不会改变已构造的值。当前会话串行处理提交，不需要增加长期事件副本或并发快照设施。读取失败按现有 `CoreError::EventStore` 传播至提交边界，不能回退为空事件或旧 history。
 
 保留 Recorder 的 history 投影供时间上下文判断、恢复和检查使用，但它不再是模型请求字段。拒绝同时支持 `events` 和 `history`，避免双事实来源和优先级歧义。一次性克隆整个日志是此次明确接受的开销。
 

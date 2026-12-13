@@ -1,9 +1,9 @@
-use tapestry_protocol::{MemoryCompression, ThreadSettings};
+use tapestry_protocol::{MemoryCompression, SessionSettings};
 
 /// Fully resolved configuration consumed by an agent for one turn.
 ///
-/// Built from built-in defaults and partial [`ThreadSettings`] layers via
-/// [`AgentConfig::apply_settings`]: thread `UpdateSettings`, then engine
+/// Built from built-in defaults and partial [`SessionSettings`] layers via
+/// [`AgentConfig::apply_settings`]: session `UpdateSettings`, then engine
 /// defaults, then the selected profile (see [`crate::AgentProfile`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
@@ -33,7 +33,7 @@ impl Default for AgentConfig {
 }
 
 impl AgentConfig {
-    pub fn apply_settings(&mut self, settings: &ThreadSettings) {
+    pub fn apply_settings(&mut self, settings: &SessionSettings) {
         if let Some(model) = &settings.model {
             self.model = model.clone();
         }
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn apply_settings_merges_partial_updates() {
         let mut config = AgentConfig::default();
-        config.apply_settings(&ThreadSettings {
+        config.apply_settings(&SessionSettings {
             model: Some("gpt-test".into()),
             max_tool_iterations: Some(3),
             ..Default::default()
@@ -88,11 +88,11 @@ mod tests {
     #[test]
     fn agent_name_updates_alone() {
         let mut config = AgentConfig::default();
-        config.apply_settings(&ThreadSettings {
+        config.apply_settings(&SessionSettings {
             model: Some("m".into()),
             ..Default::default()
         });
-        config.apply_settings(&ThreadSettings {
+        config.apply_settings(&SessionSettings {
             agent_name: Some("planner".into()),
             ..Default::default()
         });
@@ -104,12 +104,12 @@ mod tests {
     fn include_time_context_defaults_on_and_updates_alone() {
         let mut config = AgentConfig::default();
         assert!(config.include_time_context);
-        config.apply_settings(&ThreadSettings {
+        config.apply_settings(&SessionSettings {
             model: Some("m".into()),
             ..Default::default()
         });
         assert!(config.include_time_context);
-        config.apply_settings(&ThreadSettings {
+        config.apply_settings(&SessionSettings {
             include_time_context: Some(false),
             ..Default::default()
         });

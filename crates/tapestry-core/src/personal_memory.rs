@@ -261,7 +261,7 @@ pub(crate) fn background_item(events: &[Event]) -> Option<ConversationItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tapestry_protocol::{SubmissionId, ThreadId};
+    use tapestry_protocol::{SessionId, SubmissionId};
 
     #[test]
     fn rendered_memory_fits_its_byte_budget_and_keeps_the_newest_entries() {
@@ -276,7 +276,7 @@ mod tests {
         let mut event = Event {
             id: SubmissionId::new(),
             log_position: MAX_MEMORIES as u64 + 1,
-            thread_id: ThreadId::new(),
+            session_id: SessionId::new(),
             turn_id: None,
             timestamp_ms: 0,
             msg: EventMsg::PersonalMemoryUpdated(PersonalMemoryUpdatedEvent {

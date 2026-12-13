@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use tapestry_protocol::{Event, ThreadId};
+use tapestry_protocol::{Event, SessionId};
 use uuid::Uuid;
 
 use super::port::{EventStore, EventSubscription, NewEvent, SessionLease, SubscriptionSource};
@@ -22,79 +22,79 @@ impl NamespacedEventStore {
         }
     }
 
-    fn key(&self, thread: ThreadId) -> ThreadId {
-        ThreadId::from_uuid(Uuid::new_v5(&self.namespace, thread.as_uuid().as_bytes()))
+    fn key(&self, session: SessionId) -> SessionId {
+        SessionId::from_uuid(Uuid::new_v5(&self.namespace, session.as_uuid().as_bytes()))
     }
 }
 
-fn logical(mut event: Event, thread: ThreadId) -> Event {
-    event.thread_id = thread;
+fn logical(mut event: Event, session: SessionId) -> Event {
+    event.session_id = session;
     event
 }
 
 #[async_trait]
 impl EventStore for NamespacedEventStore {
-    async fn acquire_session(&self, thread: ThreadId) -> Result<SessionLease, CoreError> {
-        self.inner.acquire_session(self.key(thread)).await
+    async fn acquire_session(&self, session: SessionId) -> Result<SessionLease, CoreError> {
+        self.inner.acquire_session(self.key(session)).await
     }
 
-    async fn append(&self, thread: ThreadId, event: NewEvent) -> Result<Event, CoreError> {
-        self.append_leased(thread, event, None).await
+    async fn append(&self, session: SessionId, event: NewEvent) -> Result<Event, CoreError> {
+        self.append_leased(session, event, None).await
     }
 
     async fn append_leased(
         &self,
-        thread: ThreadId,
+        session: SessionId,
         event: NewEvent,
         lease: Option<SessionLease>,
     ) -> Result<Event, CoreError> {
         self.inner
-            .append_leased(self.key(thread), event, lease)
+            .append_leased(self.key(session), event, lease)
             .await
-            .map(|event| logical(event, thread))
+            .map(|event| logical(event, session))
     }
 
-    async fn read_after(&self, thread: ThreadId, after: u64) -> Result<Vec<Event>, CoreError> {
+    async fn read_after(&self, session: SessionId, after: u64) -> Result<Vec<Event>, CoreError> {
         Ok(self
             .inner
-            .read_after(self.key(thread), after)
+            .read_after(self.key(session), after)
             .await?
             .into_iter()
-            .map(|event| logical(event, thread))
+            .map(|event| logical(event, session))
             .collect())
     }
 
     async fn read_before(
         &self,
-        thread: ThreadId,
+        session: SessionId,
         before: u64,
         limit: usize,
     ) -> Result<Vec<Event>, CoreError> {
         Ok(self
             .inner
-            .read_before(self.key(thread), before, limit)
+            .read_before(self.key(session), before, limit)
             .await?
             .into_iter()
-            .map(|event| logical(event, thread))
+            .map(|event| logical(event, session))
             .collect())
     }
 
     async fn subscribe(
         &self,
-        thread: ThreadId,
+        session: SessionId,
         after: u64,
     ) -> Result<EventSubscription, CoreError> {
-        let inner = self.inner.subscribe(self.key(thread), after).await?;
+        let inner = self.inner.subscribe(self.key(session), after).await?;
         Ok(EventSubscription::new(NamespacedSubscription {
             inner,
-            thread,
+            session,
         }))
     }
 }
 
 struct NamespacedSubscription {
     inner: EventSubscription,
-    thread: ThreadId,
+    session: SessionId,
 }
 
 #[async_trait]
@@ -103,6 +103,6 @@ impl SubscriptionSource for NamespacedSubscription {
         self.inner
             .next()
             .await
-            .map(|result| result.map(|event| logical(event, self.thread)))
+            .map(|result| result.map(|event| logical(event, self.session)))
     }
 }

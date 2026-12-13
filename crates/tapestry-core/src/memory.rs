@@ -303,12 +303,12 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use tapestry_protocol::{Command, ModelResponse, ThreadSettings};
+    use tapestry_protocol::{Command, ModelResponse, SessionSettings};
 
     use super::*;
     use crate::{
         AgentEngine, EventStore, EventSubscription, HookCtx, InMemoryEventStore, Llm, Middleware,
-        MockLlm, TapestryThread, ThreadHandle, Tools,
+        MockLlm, SessionHandle, TapestrySession, Tools,
     };
 
     #[derive(Default)]
@@ -347,7 +347,7 @@ mod tests {
     }
 
     async fn submit(
-        handle: &ThreadHandle,
+        handle: &SessionHandle,
         events: &mut EventSubscription,
         command: Command,
     ) -> Vec<Event> {
@@ -359,7 +359,7 @@ mod tests {
     }
 
     async fn ask(
-        handle: &ThreadHandle,
+        handle: &SessionHandle,
         events: &mut EventSubscription,
         content: &str,
     ) -> Vec<Event> {
@@ -383,13 +383,13 @@ mod tests {
     #[tokio::test]
     async fn llm_compresses_evicted_history_and_rolls_summary_forward() {
         let model = Arc::new(SummaryModel::default());
-        let (_thread, handle) = TapestryThread::spawn(model.clone(), Arc::new(Tools::new()));
+        let (_session, handle) = TapestrySession::spawn(model.clone(), Arc::new(Tools::new()));
         let mut events = handle.subscribe(0).await.unwrap();
         submit(
             &handle,
             &mut events,
             Command::UpdateSettings {
-                settings: ThreadSettings {
+                settings: SessionSettings {
                     include_time_context: Some(false),
                     ..Default::default()
                 },
@@ -401,7 +401,7 @@ mod tests {
         let target_bytes = 260;
         handle
             .submit(Command::UpdateSettings {
-                settings: ThreadSettings {
+                settings: SessionSettings {
                     memory_compression: Some(MemoryCompression {
                         mode: MemoryCompressionMode::Llm,
                         trigger_bytes: 500,
@@ -462,13 +462,13 @@ mod tests {
             fail_after: Some(0),
             ..Default::default()
         });
-        let (_thread, handle) = TapestryThread::spawn(model.clone(), Arc::new(Tools::new()));
+        let (_session, handle) = TapestrySession::spawn(model.clone(), Arc::new(Tools::new()));
         let mut events = handle.subscribe(0).await.unwrap();
         submit(
             &handle,
             &mut events,
             Command::UpdateSettings {
-                settings: ThreadSettings {
+                settings: SessionSettings {
                     include_time_context: Some(false),
                     ..Default::default()
                 },
@@ -485,7 +485,7 @@ mod tests {
             .sum::<usize>();
         handle
             .submit(Command::UpdateSettings {
-                settings: ThreadSettings {
+                settings: SessionSettings {
                     memory_compression: Some(MemoryCompression {
                         mode: MemoryCompressionMode::Llm,
                         trigger_bytes: bytes + 500,
@@ -511,10 +511,10 @@ mod tests {
         });
         let store = Arc::new(InMemoryEventStore::new());
         let tools = Arc::new(Tools::new());
-        let (thread, handle) = TapestryThread::builder(model.clone(), tools.clone())
+        let (session, handle) = TapestrySession::builder(model.clone(), tools.clone())
             .event_store(store.clone())
             .spawn();
-        let thread_id = thread.thread_id();
+        let session_id = session.session_id();
         let mut events = handle.subscribe(0).await.unwrap();
         configure_llm(&handle, &mut events).await;
 
@@ -527,11 +527,11 @@ mod tests {
         assert_eq!(model.summary_calls.load(Ordering::Relaxed), 2);
 
         drop(handle);
-        thread.join().await.unwrap();
-        let log = store.read_after(thread_id, 0).await.unwrap();
-        let (_thread, handle) = TapestryThread::builder(model.clone(), tools)
+        session.join().await.unwrap();
+        let log = store.read_after(session_id, 0).await.unwrap();
+        let (_session, handle) = TapestrySession::builder(model.clone(), tools)
             .event_store(store)
-            .resume(thread_id)
+            .resume(session_id)
             .await
             .unwrap();
         let mut events = handle
@@ -592,7 +592,7 @@ mod tests {
             .build()
             .await
             .unwrap();
-        let (_thread, handle) = engine.thread_builder(None).unwrap().spawn();
+        let (_session, handle) = engine.session_builder(None).unwrap().spawn();
         let mut events = handle.subscribe(0).await.unwrap();
         configure_llm(&handle, &mut events).await;
 
@@ -633,12 +633,12 @@ mod tests {
             .any(|item| matches!(item, ConversationItem::SystemReminder(_))));
     }
 
-    async fn configure_llm(handle: &ThreadHandle, events: &mut EventSubscription) {
+    async fn configure_llm(handle: &SessionHandle, events: &mut EventSubscription) {
         submit(
             handle,
             events,
             Command::UpdateSettings {
-                settings: ThreadSettings {
+                settings: SessionSettings {
                     include_time_context: Some(false),
                     memory_compression: Some(MemoryCompression {
                         mode: MemoryCompressionMode::Llm,
@@ -654,7 +654,7 @@ mod tests {
 
     #[tokio::test]
     async fn trigger_is_exclusive_and_target_is_strict() {
-        let (_thread, handle) = TapestryThread::spawn(Arc::new(MockLlm), Arc::new(Tools::new()));
+        let (_session, handle) = TapestrySession::spawn(Arc::new(MockLlm), Arc::new(Tools::new()));
         let mut events = handle.subscribe(0).await.unwrap();
         let first_question = "first question";
         let next_question = "next question";
@@ -669,7 +669,7 @@ mod tests {
             &handle,
             &mut events,
             Command::UpdateSettings {
-                settings: ThreadSettings {
+                settings: SessionSettings {
                     include_time_context: Some(false),
                     memory_compression: Some(MemoryCompression {
                         mode: MemoryCompressionMode::Truncate,

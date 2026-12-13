@@ -1,4 +1,4 @@
-//! Tapestry agent core: thread lifecycle, agent loop, and model interaction.
+//! Tapestry agent core: session lifecycle, agent loop, and model interaction.
 //!
 //! Architecture is informed by OpenAI Codex `codex-core`; see `docs/architecture.md`.
 
@@ -17,11 +17,10 @@ pub mod projection;
 mod recall;
 pub mod recorder;
 mod reminder;
-mod session;
+pub mod session;
 pub mod skill;
 pub mod store;
 pub mod telemetry;
-pub mod thread;
 pub mod tool;
 
 pub use agent::AgentConfig;
@@ -59,13 +58,13 @@ pub use model::genai::{
 pub use model::{OpenAiChatModel, OpenAiResponseModel};
 pub use recall::RECALL_HISTORY_TOOL_NAME;
 pub use recorder::Recorder;
+pub use session::{SessionBuilder, SessionHandle, TapestrySession, TurnIdentity};
 pub use skill::{FileSkill, Skill, Skills, LOAD_SKILL_TOOL_NAME};
 pub use store::{
     EventStore, EventSubscription, InMemoryEventStore, NamespacedEventStore, NewEvent,
     SessionLease, SqliteEventStore, SubscriptionSource,
 };
 pub use telemetry::{TraceDestination, TraceReporter};
-pub use thread::{TapestryThread, ThreadBuilder, ThreadHandle, TurnIdentity};
 pub use tool::{EchoTool, Tool, Tools};
 
 #[cfg(test)]

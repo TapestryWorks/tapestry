@@ -4,7 +4,7 @@ use tapestry_protocol::ProtocolError;
 
 #[derive(Debug, Error)]
 pub enum CoreError {
-    #[error("thread not configured")]
+    #[error("session not configured")]
     NotConfigured,
     #[error("turn already in progress")]
     TurnInProgress,

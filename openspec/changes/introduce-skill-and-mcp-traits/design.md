@@ -34,7 +34,7 @@
 
 2. **`Skills` 集合承担名称校验。** 名称与描述规则对所有来源一致（spec 要求），所以放在集合层，自定义实现也会被校验。名称的规范化同样在集合层完成。`Skills` 提供 `load_skill_tool() -> Option<Arc<dyn Tool>>` 和 `catalog() -> Option<String>`。
 
-3. **catalog 的位置：`AgentDeps` 持有 `Arc<Skills>`。** 备选方案有两个：(a) 继续放在 `ToolRegistry`，但这正是要消除的耦合；(b) 放进 `ThreadConfig`，但 config 是纯数据，不应持有 trait 对象。`reasoning` 改为读取 `self.deps().skills().catalog()`，只在 `allow_tools` 且工具表中存在 `load_skill` 时附加。`load_skill` 工具仍注册在 `ToolRegistry` 中，由 builder 统一完成。
+3. **catalog 的位置：`AgentDeps` 持有 `Arc<Skills>`。** 备选方案有两个：(a) 继续放在 `ToolRegistry`，但这正是要消除的耦合；(b) 放进 `SessionConfig`，但 config 是纯数据，不应持有 trait 对象。`reasoning` 改为读取 `self.deps().skills().catalog()`，只在 `allow_tools` 且工具表中存在 `load_skill` 时附加。`load_skill` 工具仍注册在 `ToolRegistry` 中，由 builder 统一完成。
 
 4. **`trait McpServer`（异步 connect）**
    ```rust

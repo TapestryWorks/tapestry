@@ -2,15 +2,15 @@
 
 ## Purpose
 
-定义线程级会话 history 的内容、跨回合保留规则，以及多 agent 场景下用 `name` 标识用户侧发言者、用 `agent_name` 告知 agent 自身身份的行为。
+定义会话 history 的内容、跨回合保留规则，以及多 agent 场景下用 `name` 标识用户侧发言者、用 `agent_name` 告知 agent 自身身份的行为。
 
 ## Requirements
 
 ### Requirement: history 跨回合保留
-线程 SHALL 在会话内保存 history，后续回合的模型请求 MUST 能看到此前回合的用户消息、助手消息和工具结果。
+会话 SHALL 保存 history，后续回合的模型请求 MUST 能看到此前回合的用户消息、助手消息和工具结果。
 
 #### Scenario: 第二个回合可见第一个回合
-- **WHEN** 同一线程依次执行两个回合
+- **WHEN** 同一会话依次执行两个回合
 - **THEN** 第二个回合的第一次模型请求包含第一个回合的全部 history 条目，且顺序不变
 
 ### Requirement: history 条目类型
@@ -51,21 +51,21 @@ history SHALL 只包含以下条目类型：用户消息、助手消息（文本
 
 #### Scenario: 名称包含换行
 - **WHEN** 提交的 `name` 含换行
-- **THEN** 线程发出与该提交关联的 `Error`，history 不变
+- **THEN** 会话发出与该提交关联的 `Error`，history 不变
 
 #### Scenario: 名称为空字符串
 - **WHEN** 提交的 `name` 为空字符串
-- **THEN** 线程发出与该提交关联的 `Error`，history 不变
+- **THEN** 会话发出与该提交关联的 `Error`，history 不变
 
 ### Requirement: agent_name 注入 system prompt
 当配置了 `agent_name` 时，系统 SHALL 在发送给模型的 system prompt 末尾追加声明 agent 自身名称的一句话；未配置时 MUST NOT 追加。该声明不改变助手消息内容。
 
 #### Scenario: 已配置 agent_name
-- **WHEN** 线程设置了 `agent_name` 为 `planner`
+- **WHEN** 会话设置了 `agent_name` 为 `planner`
 - **THEN** 模型请求的 system prompt 以包含 `planner` 的身份声明结尾
 
 #### Scenario: 未配置 agent_name
-- **WHEN** 线程未设置 `agent_name`
+- **WHEN** 会话未设置 `agent_name`
 - **THEN** system prompt 与配置值完全一致
 
 ### Requirement: 非对话条目在发送时渲染

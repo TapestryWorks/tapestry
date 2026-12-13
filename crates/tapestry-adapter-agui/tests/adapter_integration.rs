@@ -1,19 +1,19 @@
 use std::sync::Arc;
 
 use tapestry_adapter_agui::{AguiAdapter, AguiEvent};
-use tapestry_core::{EchoTool, MockLlm, TapestryThread, Tools};
-use tapestry_protocol::{Command, EventAdapter, ThreadSettings};
+use tapestry_core::{EchoTool, MockLlm, TapestrySession, Tools};
+use tapestry_protocol::{Command, EventAdapter, SessionSettings};
 
 #[tokio::test]
 async fn mock_tool_turn_maps_the_complete_event_log_to_agui() {
     let mut tools = Tools::new();
     tools.register(Arc::new(EchoTool));
-    let (_thread, handle) = TapestryThread::spawn(Arc::new(MockLlm), Arc::new(tools));
+    let (_session, handle) = TapestrySession::spawn(Arc::new(MockLlm), Arc::new(tools));
     let mut subscription = handle.subscribe(0).await.unwrap();
 
     let configured = handle
         .submit(Command::UpdateSettings {
-            settings: ThreadSettings {
+            settings: SessionSettings {
                 model: Some("mock-model".into()),
                 include_time_context: Some(false),
                 ..Default::default()

@@ -10,10 +10,10 @@
   - `before_turn` / `after_turn`：回合开始后、回合结束前（`TokenCount`/`TurnComplete` 之前）。
   - `before_model` / `after_model`：每次模型调用前可改写 `ModelRequest`，拿到最终响应后可改写 `ModelResponse`。
   - `before_tool` / `after_tool`：每次执行模型推理出的工具调用前，可改写参数或用给定结果跳过执行；拿到工具结果后可改写结果。
-- 钩子接收只读的 `HookCtx`（线程、回合、迭代序号和线程配置），不接触 `Recorder`。事件仍由 `AgentLoop` 统一记录，现有事件顺序和 ID 职责保持不变。
+- 钩子接收只读的 `HookCtx`（会话、回合、迭代序号和会话配置），不接触 `Recorder`。事件仍由 `AgentLoop` 统一记录，现有事件顺序和 ID 职责保持不变。
 - 中间件可以在自身结构内保存自定义状态（内部可变性），状态的生命周期与中间件实例相同，不写入事件日志。
 - `AgentLoop` 支持在创建时集成零个或多个中间件：`new`/`with_clock` 保持不变且默认没有中间件，新增链式的 `with_middleware`、`with_middlewares`。`before_*` 按注册顺序执行，`after_*` 按逆序执行。
-- 线程侧不新增入口：需要中间件时构造带中间件的 `AgentLoop`，再通过已有的 `ThreadBuilder::agent` 注入。
+- 会话侧不新增入口：需要中间件时构造带中间件的 `AgentLoop`，再通过已有的 `SessionBuilder::agent` 注入。
 - 首批使用 `MockModelClient` + `EchoTool`（`tool:echo` 路径）验证。
 - 非目标：洋葱式 `next` 包装（重试、超时）、中间件提供工具、权限审批事件、上下文压缩、system prompt 变换管线、中间件状态持久化与 resume 恢复、新增事件类型。
 

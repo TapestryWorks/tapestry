@@ -97,7 +97,7 @@ impl TaskStore {
                 snapshot: TaskSnapshot {
                     task: Task {
                         id: id.to_string(),
-                        context_id: turn.thread_id.to_string(),
+                        context_id: turn.session_id.to_string(),
                         status: status(TaskState::Working, now),
                     },
                     artifacts: Some(Vec::new()),

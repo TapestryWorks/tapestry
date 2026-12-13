@@ -139,7 +139,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use tapestry_protocol::{Event, EventMsg, SubmissionId, ThreadId, UserMessageEvent};
+    use tapestry_protocol::{Event, EventMsg, SessionId, SubmissionId, UserMessageEvent};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
@@ -155,7 +155,7 @@ mod tests {
             events: vec![Event {
                 id: SubmissionId::new(),
                 log_position: 1,
-                thread_id: ThreadId::new(),
+                session_id: SessionId::new(),
                 turn_id: None,
                 timestamp_ms: 0,
                 msg: EventMsg::UserMessage(UserMessageEvent {

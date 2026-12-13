@@ -433,14 +433,14 @@ mod tests {
     use std::collections::HashMap;
 
     use serde_json::json;
-    use tapestry_protocol::{Command as AgentCommand, EventMsg, ThreadSettings, ToolCallStatus};
+    use tapestry_protocol::{Command as AgentCommand, EventMsg, SessionSettings, ToolCallStatus};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
 
     use super::*;
     #[cfg(unix)]
     use crate::EchoTool;
-    use crate::{MockLlm, TapestryThread};
+    use crate::{MockLlm, TapestrySession};
 
     async fn read_http_request(socket: &mut TcpStream) -> (String, HashMap<String, String>, Value) {
         let mut socket = BufReader::new(socket);
@@ -698,10 +698,10 @@ mod tests {
         assert_eq!(failure.status, ToolCallStatus::Failed);
         assert_eq!(failure.output, "rejected");
 
-        let (_thread, handle) = TapestryThread::spawn(Arc::new(MockLlm), Arc::new(registry));
+        let (_session, handle) = TapestrySession::spawn(Arc::new(MockLlm), Arc::new(registry));
         let settings_id = handle
             .submit(AgentCommand::UpdateSettings {
-                settings: ThreadSettings {
+                settings: SessionSettings {
                     model: Some("mock-model".into()),
                     ..Default::default()
                 },

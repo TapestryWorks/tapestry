@@ -5,7 +5,7 @@
 - [x] 1.1 在 `skills.rs` 定义 `trait Skill` 与 `FileSkill::read`，迁移现有文件校验，现有 `SKILL.md` 校验单测（BOM/CRLF、1 MiB、名称与目录一致）改为针对 `FileSkill` 并通过
 - [x] 1.2 实现 `Skills` 集合（规范化、名称和描述校验、去重、整体失败、`load_skill_tool()`、`catalog()`），新增内存 skill 与文件 skill 行为一致、重复名称、非法名称的测试并通过
 - [x] 1.3 `AgentDeps` 增加 `skills`，`reasoning` 改为从 skill 集合读取 catalog，删除 `ToolRegistry.skill_catalog` 与 `register_skills`；测试覆盖“无工具请求不含目录”和“无 skill 时没有 `load_skill`”，`cargo test -p tapestry-core` 通过
-- [x] 1.4 `ThreadBuilder` 提供注入 skill 集合的入口，负责注册 `load_skill` 并传给 `AgentDeps`；新增线程级测试，验证请求中 catalog 与工具规格一致
+- [x] 1.4 `SessionBuilder` 提供注入 skill 集合的入口，负责注册 `load_skill` 并传给 `AgentDeps`；新增会话级测试，验证请求中 catalog 与工具规格一致
 
 ## 2. MCP 抽象
 

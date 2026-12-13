@@ -12,7 +12,7 @@ use opentelemetry_proto::tonic::{
 };
 use prost::Message;
 use reqwest::header::{HeaderValue, CONTENT_TYPE};
-use tapestry_protocol::{EventMsg, FinishReason, SubmissionId, ThreadId, TokenUsage, TurnId};
+use tapestry_protocol::{EventMsg, FinishReason, SessionId, SubmissionId, TokenUsage, TurnId};
 use tokio::sync::Semaphore;
 use tracing::warn;
 use url::{Host, Url};
@@ -282,13 +282,13 @@ impl TraceReporter {
 pub(crate) struct TurnTrace {
     root: Span,
     steps: Vec<Span>,
-    session: KeyValue,
+    conversation: KeyValue,
     finish_reason: Option<FinishReason>,
 }
 
 impl TurnTrace {
-    pub(crate) fn new(thread: ThreadId, turn: TurnId, submission: SubmissionId) -> Self {
-        let session = attribute("gen_ai.conversation.id", thread.to_string());
+    pub(crate) fn new(session: SessionId, turn: TurnId, submission: SubmissionId) -> Self {
+        let conversation = attribute("gen_ai.conversation.id", session.to_string());
         let root = Span {
             trace_id: Uuid::new_v4().as_bytes().to_vec(),
             span_id: span_id(),
@@ -297,9 +297,9 @@ impl TurnTrace {
             start_time_unix_nano: now_nanos(),
             attributes: vec![
                 attribute("langfuse.observation.type", "agent"),
-                session.clone(),
+                conversation.clone(),
                 attribute("gen_ai.operation.name", "invoke_agent"),
-                attribute("tapestry.thread_id", thread.to_string()),
+                attribute("tapestry.session_id", session.to_string()),
                 attribute("tapestry.turn_id", turn.to_string()),
                 attribute("tapestry.submission_id", submission.to_string()),
             ],
@@ -308,7 +308,7 @@ impl TurnTrace {
         Self {
             root,
             steps: Vec::new(),
-            session,
+            conversation,
             finish_reason: None,
         }
     }
@@ -353,7 +353,7 @@ impl TurnTrace {
     }
 
     fn step(&self, name: &str, kind: span::SpanKind, mut attributes: Vec<KeyValue>) -> Span {
-        attributes.push(self.session.clone());
+        attributes.push(self.conversation.clone());
         Span {
             trace_id: self.root.trace_id.clone(),
             span_id: span_id(),
@@ -509,7 +509,7 @@ fn key_value(key: &str, value: Value) -> KeyValue {
 #[cfg(test)]
 mod tests {
     use async_trait::async_trait;
-    use tapestry_protocol::{Command, ModelRequest, ModelResponse, ThreadSettings};
+    use tapestry_protocol::{Command, ModelRequest, ModelResponse, SessionSettings};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
@@ -567,11 +567,11 @@ mod tests {
             .build()
             .await
             .unwrap();
-        let (thread, handle) = engine.thread_builder(None).unwrap().spawn();
+        let (session, handle) = engine.session_builder(None).unwrap().spawn();
         let mut events = handle.subscribe(0).await.unwrap();
         handle
             .submit(Command::UpdateSettings {
-                settings: ThreadSettings {
+                settings: SessionSettings {
                     model: Some("test-model".into()),
                     max_tool_iterations,
                     ..Default::default()
@@ -589,7 +589,7 @@ mod tests {
             .unwrap();
         let result = events.collect_events_for(submission).await.unwrap();
         drop(handle);
-        thread.join().await.unwrap();
+        session.join().await.unwrap();
         reporter.flush().await;
         result
     }
@@ -613,7 +613,7 @@ mod tests {
 
     #[test]
     fn summary_spans_export_usage_and_timeout_as_separate_steps() {
-        let mut trace = TurnTrace::new(ThreadId::new(), TurnId::new(), SubmissionId::new());
+        let mut trace = TurnTrace::new(SessionId::new(), TurnId::new(), SubmissionId::new());
         let summary = trace.memory_summary("test-model", 0);
         trace.finish_model(
             summary,
@@ -763,11 +763,11 @@ mod tests {
         ])
         .unwrap();
 
-        let thread = ThreadId::new();
+        let session = SessionId::new();
         let mut unanswered = Vec::new();
         for _ in 0..MAX_PENDING_TRACES {
             let turn = TurnId::new();
-            reporter.submit(TurnTrace::new(thread, turn, SubmissionId::new()), false);
+            reporter.submit(TurnTrace::new(session, turn, SubmissionId::new()), false);
             let (connection, _) = tokio::time::timeout(EXPORT_TIMEOUT, slow.accept())
                 .await
                 .unwrap()
@@ -781,7 +781,10 @@ mod tests {
         }
 
         let overflow = TurnId::new();
-        reporter.submit(TurnTrace::new(thread, overflow, SubmissionId::new()), false);
+        reporter.submit(
+            TurnTrace::new(session, overflow, SubmissionId::new()),
+            false,
+        );
         let (_, payload) = receive(&healthy, "200 OK").await;
         assert_eq!(
             value(&spans(&payload)[0], "tapestry.turn_id"),

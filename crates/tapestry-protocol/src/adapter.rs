@@ -117,7 +117,7 @@ mod tests {
 
     use super::*;
     use crate::common::{
-        EnvironmentContext, MessageId, SubmissionId, SystemReminder, ThreadId, TurnId,
+        EnvironmentContext, MessageId, SessionId, SubmissionId, SystemReminder, TurnId,
     };
     use crate::event::*;
     use crate::tool::{ToolCall, ToolResult};
@@ -126,7 +126,7 @@ mod tests {
         Event {
             id: SubmissionId::new(),
             log_position: 1,
-            thread_id: ThreadId::new(),
+            session_id: SessionId::new(),
             turn_id: Some(TurnId::new()),
             timestamp_ms: 123,
             msg,
@@ -137,7 +137,7 @@ mod tests {
         vec![
             (
                 EventMsg::SessionConfigured(SessionConfiguredEvent {
-                    thread_id: ThreadId::new(),
+                    session_id: SessionId::new(),
                     model: "m".into(),
                 }),
                 EventCategory::Session,

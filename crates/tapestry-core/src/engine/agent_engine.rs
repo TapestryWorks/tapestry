@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use tapestry_protocol::{ThreadSettings, TurnId};
+use tapestry_protocol::{SessionSettings, TurnId};
 
 use crate::agent::AgentConfig;
 use crate::agent::{Agent, AgentFactory, ReactAgent};
@@ -76,7 +76,7 @@ impl AgentEngine {
 
     /// Minimal engine around a ready-made [`Tools`] set: default configuration,
     /// built-in `"react"` agent, no skills, middleware or MCP servers. Backs
-    /// the infallible [`crate::TapestryThread::builder`] shortcut, so it keeps
+    /// the infallible [`crate::TapestrySession::builder`] shortcut, so it keeps
     /// that API's "last registration wins" semantics and skips the builder's
     /// reserved/duplicate name checks.
     pub(crate) fn minimal(llm: Arc<dyn Llm>, tools: Arc<Tools>) -> Arc<Self> {
@@ -127,7 +127,7 @@ impl AgentEngine {
     }
 
     /// Resolve the effective configuration, dependencies and agent factory
-    /// for one turn. `thread_settings` is the thread's own accumulated
+    /// for one turn. `session_settings` is the session's own accumulated
     /// `UpdateSettings`. Reads the current configuration snapshot once and
     /// the caller uses the result for the whole turn, so a concurrent
     /// [`AgentEngine::update_config`] cannot affect a turn already in
@@ -135,7 +135,7 @@ impl AgentEngine {
     pub fn resolve(
         &self,
         profile_name: Option<&str>,
-        thread_settings: &ThreadSettings,
+        session_settings: &SessionSettings,
     ) -> Result<TurnResources, CoreError> {
         let snapshot = self.config.load_full();
         let profile = match profile_name {
@@ -146,7 +146,7 @@ impl AgentEngine {
         };
 
         let mut config = AgentConfig::default();
-        config.apply_settings(thread_settings);
+        config.apply_settings(session_settings);
         config.apply_settings(&snapshot.defaults.settings());
         if let Some(profile) = profile {
             config.apply_settings(&profile.settings());
@@ -194,20 +194,20 @@ impl AgentEngine {
         })
     }
 
-    /// Build a thread backed by this engine's shared resource pool,
+    /// Build a session backed by this engine's shared resource pool,
     /// optionally scoped to one named profile. Fails if `profile` doesn't
     /// exist; `None` uses global resources and defaults only.
-    pub fn thread_builder(
+    pub fn session_builder(
         self: &Arc<Self>,
         profile: Option<&str>,
-    ) -> Result<crate::thread::ThreadBuilder, CoreError> {
+    ) -> Result<crate::session::SessionBuilder, CoreError> {
         if !self.has_profile(profile) {
             return Err(CoreError::InvalidInput(format!(
                 "unknown agent profile `{}`",
                 profile.unwrap_or_default()
             )));
         }
-        Ok(crate::thread::ThreadBuilder::from_engine(
+        Ok(crate::session::SessionBuilder::from_engine(
             self.clone(),
             profile.map(String::from),
         ))
@@ -224,7 +224,7 @@ impl AgentEngine {
     /// Run one turn: resolve this turn's resources once, then record the
     /// turn prologue and drive a fresh agent built by the resolved factory.
     /// Events are stamped with `turn_id` from here on. On error the turn
-    /// simply stops: the thread boundary records the `Error`, and the history
+    /// simply stops: the session boundary records the `Error`, and the history
     /// projection repairs unanswered tool calls when it sees it.
     #[allow(clippy::too_many_arguments)]
     pub async fn forward(
@@ -234,10 +234,10 @@ impl AgentEngine {
         content: String,
         name: Option<String>,
         profile: Option<&str>,
-        thread_settings: &ThreadSettings,
+        session_settings: &SessionSettings,
         clock: &dyn Clock,
     ) -> Result<(), CoreError> {
-        let resources = self.resolve(profile, thread_settings)?;
+        let resources = self.resolve(profile, session_settings)?;
         self.run_turn(recorder, turn_id, content, name, resources, clock)
             .await
     }
@@ -390,7 +390,7 @@ impl AgentEngineBuilder {
         self
     }
 
-    /// Enable the built-in `recall_history` tool for every thread created
+    /// Enable the built-in `recall_history` tool for every session created
     /// from this engine.
     pub fn with_history_recall(mut self) -> Self {
         self.history_recall = true;
@@ -537,20 +537,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_threads_from_the_same_engine_share_the_tool_pool() {
+    async fn two_sessions_from_the_same_engine_share_the_tool_pool() {
         let engine = AgentEngineBuilder::new(llm())
             .tool(Arc::new(NamedTool("shared")))
             .build()
             .await
             .unwrap();
-        let a = engine.resolve(None, &ThreadSettings::default()).unwrap();
-        let b = engine.resolve(None, &ThreadSettings::default()).unwrap();
+        let a = engine.resolve(None, &SessionSettings::default()).unwrap();
+        let b = engine.resolve(None, &SessionSettings::default()).unwrap();
         assert_eq!(a.tools.specs(), b.tools.specs());
         assert!(Arc::ptr_eq(&a.model, &b.model));
     }
 
     #[tokio::test]
-    async fn engine_defaults_override_thread_settings() {
+    async fn engine_defaults_override_session_settings() {
         let engine = AgentEngineBuilder::new(llm())
             .config(EngineConfig {
                 defaults: AgentProfile {
@@ -565,7 +565,7 @@ mod tests {
         let resolved = engine
             .resolve(
                 None,
-                &ThreadSettings {
+                &SessionSettings {
                     system_prompt: Some("B".into()),
                     ..Default::default()
                 },
@@ -575,12 +575,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn thread_settings_fill_in_fields_the_engine_leaves_unset() {
+    async fn session_settings_fill_in_fields_the_engine_leaves_unset() {
         let engine = AgentEngineBuilder::new(llm()).build().await.unwrap();
         let resolved = engine
             .resolve(
                 None,
-                &ThreadSettings {
+                &SessionSettings {
                     max_tool_iterations: Some(2),
                     ..Default::default()
                 },
@@ -611,7 +611,7 @@ mod tests {
             .await
             .unwrap();
         let resolved = engine
-            .resolve(Some("coder"), &ThreadSettings::default())
+            .resolve(Some("coder"), &SessionSettings::default())
             .unwrap();
         assert_eq!(resolved.config.model, "m2");
     }
@@ -634,7 +634,7 @@ mod tests {
             .build()
             .await
             .unwrap();
-        let resolved = engine.resolve(None, &ThreadSettings::default()).unwrap();
+        let resolved = engine.resolve(None, &SessionSettings::default()).unwrap();
         let names: Vec<_> = resolved.tools.specs().into_iter().map(|s| s.name).collect();
         assert_eq!(names, vec!["read_file".to_owned()]);
     }
@@ -668,7 +668,7 @@ mod tests {
             .await
             .unwrap();
         let resolved = engine
-            .resolve(Some("coder"), &ThreadSettings::default())
+            .resolve(Some("coder"), &SessionSettings::default())
             .unwrap();
         assert!(resolved.tools.specs().is_empty());
     }
@@ -698,12 +698,12 @@ mod tests {
             .await
             .unwrap();
         let resolved = engine
-            .resolve(Some("muted"), &ThreadSettings::default())
+            .resolve(Some("muted"), &SessionSettings::default())
             .unwrap();
         assert!(resolved.tools.specs().is_empty());
 
         // Meanwhile, no profile at all (or `tool_filters: None`) keeps the full pool.
-        let resolved = engine.resolve(None, &ThreadSettings::default()).unwrap();
+        let resolved = engine.resolve(None, &SessionSettings::default()).unwrap();
         assert_eq!(resolved.tools.specs().len(), 1);
     }
 
@@ -724,7 +724,7 @@ mod tests {
             .build()
             .await
             .unwrap();
-        let resolved = engine.resolve(None, &ThreadSettings::default()).unwrap();
+        let resolved = engine.resolve(None, &SessionSettings::default()).unwrap();
         assert!(resolved.skills.catalog().is_some());
     }
 
@@ -752,7 +752,7 @@ mod tests {
             .await
             .unwrap();
         let resolved = engine
-            .resolve(Some("coder"), &ThreadSettings::default())
+            .resolve(Some("coder"), &SessionSettings::default())
             .unwrap();
         assert_eq!(resolved.skills.names().collect::<Vec<_>>(), vec!["a"]);
     }
@@ -780,7 +780,7 @@ mod tests {
             .await
             .unwrap();
         let resolved = engine
-            .resolve(Some("coder"), &ThreadSettings::default())
+            .resolve(Some("coder"), &SessionSettings::default())
             .unwrap();
         assert!(resolved.skills.is_empty());
         assert!(!resolved
@@ -846,13 +846,13 @@ mod tests {
         };
 
         // Defaults: allow = other, write_file, shell; deny = shell.
-        let resolved = engine.resolve(None, &ThreadSettings::default()).unwrap();
+        let resolved = engine.resolve(None, &SessionSettings::default()).unwrap();
         assert_eq!(names(&resolved), vec!["other", "write_file"]);
         assert_eq!(resolved.skills.names().collect::<Vec<_>>(), vec!["a"]);
 
         // Profile adds read_file/b to the allow lists and write_file to deny.
         let resolved = engine
-            .resolve(Some("coder"), &ThreadSettings::default())
+            .resolve(Some("coder"), &SessionSettings::default())
             .unwrap();
         assert_eq!(names(&resolved), vec!["other", "read_file"]);
         assert_eq!(resolved.skills.names().collect::<Vec<_>>(), vec!["a", "b"]);
@@ -916,14 +916,14 @@ mod tests {
             .await
             .unwrap();
         let resolved = engine
-            .resolve(Some("planner_profile"), &ThreadSettings::default())
+            .resolve(Some("planner_profile"), &SessionSettings::default())
             .unwrap();
         let store: Arc<dyn crate::store::EventStore> =
             Arc::new(crate::store::InMemoryEventStore::new());
         let mut recorder = crate::recorder::Recorder::new(
             store,
             Arc::new(crate::clock::SystemClock),
-            tapestry_protocol::ThreadId::new(),
+            tapestry_protocol::SessionId::new(),
         );
         let mut agent = (resolved.factory)(
             resolved.model,
@@ -941,7 +941,7 @@ mod tests {
     #[tokio::test]
     async fn resolving_an_unknown_profile_fails() {
         let engine = AgentEngineBuilder::new(llm()).build().await.unwrap();
-        let error = expect_err(engine.resolve(Some("missing"), &ThreadSettings::default()));
+        let error = expect_err(engine.resolve(Some("missing"), &SessionSettings::default()));
         assert!(error.to_string().contains("missing"));
     }
 
@@ -979,7 +979,7 @@ mod tests {
     #[tokio::test]
     async fn update_config_takes_effect_for_subsequent_resolves() {
         let engine = AgentEngineBuilder::new(llm()).build().await.unwrap();
-        let before = engine.resolve(None, &ThreadSettings::default()).unwrap();
+        let before = engine.resolve(None, &SessionSettings::default()).unwrap();
         assert_eq!(before.config.system_prompt, None);
 
         engine
@@ -991,7 +991,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let after = engine.resolve(None, &ThreadSettings::default()).unwrap();
+        let after = engine.resolve(None, &SessionSettings::default()).unwrap();
         assert_eq!(after.config.system_prompt.as_deref(), Some("C"));
     }
 }

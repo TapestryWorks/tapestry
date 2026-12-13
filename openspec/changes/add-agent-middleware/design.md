@@ -44,10 +44,10 @@ pub enum ToolDecision { Continue, Skip(ToolResult) }
 
 ```rust
 pub struct HookCtx<'a> {
-    pub thread_id: ThreadId,
+    pub session_id: SessionId,
     pub turn_id: TurnId,
     pub iteration: Option<u32>,   // 模型/工具钩子为 Some，回合钩子为 None
-    pub config: &'a ThreadConfig,
+    pub config: &'a SessionConfig,
 }
 ```
 
@@ -97,15 +97,15 @@ AgentLoop::with_clock(model, tools, clock)
 
 - `AgentLoop` 新增 `middlewares: Vec<Arc<dyn Middleware>>` 字段，`new`/`with_clock` 中初始化为空。
 - `before_*` 正序遍历，`after_*` 逆序遍历。列表为空时只是一次空遍历。
-- 线程侧不新增 `ThreadBuilder::middleware`，使用已有的 `.agent(...)` 注入，避免与自定义 agent 的语义冲突。
+- 会话侧不新增 `SessionBuilder::middleware`，使用已有的 `.agent(...)` 注入，避免与自定义 agent 的语义冲突。
 
 ### 5. 状态归中间件自身所有
 
-中间件以 `&self` 被调用，并且必须满足 `Send + Sync`，因此状态通过内部可变性保存，例如 `Mutex`、`AtomicU64`。核心不提供状态容器，也不写日志。状态作用域等于实例作用域：每个线程各建一个实例，状态按线程隔离；多个线程共享同一个 `Arc` 实例，状态就共享。
+中间件以 `&self` 被调用，并且必须满足 `Send + Sync`，因此状态通过内部可变性保存，例如 `Mutex`、`AtomicU64`。核心不提供状态容器，也不写日志。状态作用域等于实例作用域：每个会话各建一个实例，状态按会话隔离；多个会话共享同一个 `Arc` 实例，状态就共享。
 
 ### 6. 错误传播
 
-钩子返回 `CoreError`，`AgentLoop` 直接用 `?` 传播。现有的线程边界会把它转换为与提交关联的 `EventMsg::Error`。中间件自身不构造错误事件。
+钩子返回 `CoreError`，`AgentLoop` 直接用 `?` 传播。现有的会话边界会把它转换为与提交关联的 `EventMsg::Error`。中间件自身不构造错误事件。
 
 ## Risks / Trade-offs
 

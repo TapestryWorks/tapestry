@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rusqlite::{params, Connection, TransactionBehavior};
-use tapestry_protocol::{Event, ThreadId};
+use tapestry_protocol::{Event, SessionId};
 use tokio::sync::watch;
 use tokio::task::spawn_blocking;
 
@@ -77,10 +77,10 @@ impl SqliteEventStore {
                 .execute_batch(
                     "PRAGMA synchronous = FULL;
                      CREATE TABLE IF NOT EXISTS tapestry_events (
-                         thread_id TEXT NOT NULL,
+                         session_id TEXT NOT NULL,
                          log_position INTEGER NOT NULL CHECK (log_position > 0),
                          event_json TEXT NOT NULL,
-                         PRIMARY KEY (thread_id, log_position)
+                         PRIMARY KEY (session_id, log_position)
                      ) WITHOUT ROWID;",
                 )
                 .map_err(store_error)?;
@@ -123,7 +123,7 @@ impl SqliteEventStore {
 
     async fn read_forward(
         &self,
-        thread: ThreadId,
+        session: SessionId,
         after: u64,
         limit: i64,
     ) -> Result<Vec<Event>, CoreError> {
@@ -134,9 +134,9 @@ impl SqliteEventStore {
             read_events(
                 connection,
                 "SELECT event_json FROM tapestry_events
-                 WHERE thread_id = ?1 AND log_position > ?2
+                 WHERE session_id = ?1 AND log_position > ?2
                  ORDER BY log_position ASC LIMIT ?3",
-                params![thread.to_string(), after, limit],
+                params![session.to_string(), after, limit],
             )
         })
         .await
@@ -164,11 +164,11 @@ fn read_events(
 
 #[async_trait]
 impl EventStore for SqliteEventStore {
-    async fn acquire_session(&self, thread: ThreadId) -> Result<SessionLease, CoreError> {
+    async fn acquire_session(&self, session: SessionId) -> Result<SessionLease, CoreError> {
         let Some(directory) = &self.database.lock_dir else {
-            return process_lease(thread);
+            return process_lease(session);
         };
-        let path = directory.join(thread.to_string());
+        let path = directory.join(session.to_string());
         spawn_blocking(move || {
             let file = std::fs::OpenOptions::new()
                 .read(true)
@@ -187,13 +187,13 @@ impl EventStore for SqliteEventStore {
         .map_err(store_error)?
     }
 
-    async fn append(&self, thread: ThreadId, event: NewEvent) -> Result<Event, CoreError> {
-        self.append_leased(thread, event, None).await
+    async fn append(&self, session: SessionId, event: NewEvent) -> Result<Event, CoreError> {
+        self.append_leased(session, event, None).await
     }
 
     async fn append_leased(
         &self,
-        thread: ThreadId,
+        session: SessionId,
         event: NewEvent,
         lease: Option<SessionLease>,
     ) -> Result<Event, CoreError> {
@@ -202,11 +202,11 @@ impl EventStore for SqliteEventStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(store_error)?;
-            let thread_id = thread.to_string();
+            let session_id = session.to_string();
             let previous: i64 = transaction
                 .query_row(
-                    "SELECT COALESCE(MAX(log_position), 0) FROM tapestry_events WHERE thread_id = ?1",
-                    [&thread_id],
+                    "SELECT COALESCE(MAX(log_position), 0) FROM tapestry_events WHERE session_id = ?1",
+                    [&session_id],
                     |row| row.get(0),
                 )
                 .map_err(store_error)?;
@@ -216,7 +216,7 @@ impl EventStore for SqliteEventStore {
             let event = Event {
                 id: event.id,
                 log_position: position as u64,
-                thread_id: thread,
+                session_id: session,
                 turn_id: event.turn_id,
                 timestamp_ms: event.timestamp_ms,
                 msg: event.msg,
@@ -226,9 +226,9 @@ impl EventStore for SqliteEventStore {
             serde_json::from_str::<Event>(&json).map_err(store_error)?;
             transaction
                 .execute(
-                    "INSERT INTO tapestry_events (thread_id, log_position, event_json)
+                    "INSERT INTO tapestry_events (session_id, log_position, event_json)
                      VALUES (?1, ?2, ?3)",
-                    params![thread_id, position, json],
+                    params![session_id, position, json],
                 )
                 .map_err(store_error)?;
             transaction.commit().map_err(store_error)?;
@@ -238,13 +238,13 @@ impl EventStore for SqliteEventStore {
         .await
     }
 
-    async fn read_after(&self, thread: ThreadId, after: u64) -> Result<Vec<Event>, CoreError> {
-        self.read_forward(thread, after, -1).await
+    async fn read_after(&self, session: SessionId, after: u64) -> Result<Vec<Event>, CoreError> {
+        self.read_forward(session, after, -1).await
     }
 
     async fn read_before(
         &self,
-        thread: ThreadId,
+        session: SessionId,
         before: u64,
         limit: usize,
     ) -> Result<Vec<Event>, CoreError> {
@@ -254,9 +254,9 @@ impl EventStore for SqliteEventStore {
             read_events(
                 connection,
                 "SELECT event_json FROM tapestry_events
-                 WHERE thread_id = ?1 AND log_position <= ?2
+                 WHERE session_id = ?1 AND log_position <= ?2
                  ORDER BY log_position DESC LIMIT ?3",
-                params![thread.to_string(), last, limit],
+                params![session.to_string(), last, limit],
             )
         })
         .await
@@ -264,13 +264,13 @@ impl EventStore for SqliteEventStore {
 
     async fn subscribe(
         &self,
-        thread: ThreadId,
+        session: SessionId,
         after: u64,
     ) -> Result<EventSubscription, CoreError> {
         Ok(EventSubscription::new(SqliteSubscription {
             database: Arc::downgrade(&self.database),
             changed: self.database.changed.subscribe(),
-            thread,
+            session,
             cursor: after,
             buffer: VecDeque::new(),
         }))
@@ -280,7 +280,7 @@ impl EventStore for SqliteEventStore {
 struct SqliteSubscription {
     database: Weak<Database>,
     changed: watch::Receiver<()>,
-    thread: ThreadId,
+    session: SessionId,
     cursor: u64,
     buffer: VecDeque<Event>,
 }
@@ -299,7 +299,7 @@ impl SubscriptionSource for SqliteSubscription {
                 database: self.database.upgrade()?,
             };
             let events = store
-                .read_forward(self.thread, self.cursor, SUBSCRIPTION_BATCH_SIZE)
+                .read_forward(self.session, self.cursor, SUBSCRIPTION_BATCH_SIZE)
                 .await;
             drop(store);
             match events {
@@ -347,32 +347,32 @@ mod tests {
         let path = directory.path().join("events.sqlite");
         let left = SqliteEventStore::open(&path).await.unwrap();
         let right = SqliteEventStore::open(&path).await.unwrap();
-        let thread = ThreadId::new();
-        let lease = left.acquire_session(thread).await.unwrap();
+        let session = SessionId::new();
+        let lease = left.acquire_session(session).await.unwrap();
         let pending_write = lease.clone();
         assert!(matches!(
-            right.acquire_session(thread).await,
+            right.acquire_session(session).await,
             Err(CoreError::TurnInProgress)
         ));
-        let other = right.acquire_session(ThreadId::new()).await.unwrap();
+        let other = right.acquire_session(SessionId::new()).await.unwrap();
         drop(other);
         drop(lease);
         assert!(matches!(
-            right.acquire_session(thread).await,
+            right.acquire_session(session).await,
             Err(CoreError::TurnInProgress)
         ));
         drop(pending_write);
-        assert!(right.acquire_session(thread).await.is_ok());
+        assert!(right.acquire_session(session).await.is_ok());
     }
 
     #[tokio::test]
-    async fn reopens_disk_log_and_preserves_positions_and_thread_isolation() {
+    async fn reopens_disk_log_and_preserves_positions_and_session_isolation() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("events.sqlite");
-        let thread = ThreadId::new();
-        let other = ThreadId::new();
+        let session = SessionId::new();
+        let other = SessionId::new();
         let store = SqliteEventStore::open(&path).await.unwrap();
-        let first = store.append(thread, new_event("first")).await.unwrap();
+        let first = store.append(session, new_event("first")).await.unwrap();
         assert_eq!(first.log_position, 1);
         assert_eq!(
             store
@@ -386,22 +386,26 @@ mod tests {
 
         let store = SqliteEventStore::open(&path).await.unwrap();
         assert_eq!(
-            store.read_after(thread, 0).await.unwrap(),
+            store.read_after(session, 0).await.unwrap(),
             std::slice::from_ref(&first)
         );
-        let second = store.append(thread, new_event("second")).await.unwrap();
+        let second = store.append(session, new_event("second")).await.unwrap();
         assert_eq!(second.log_position, 2);
         assert_eq!(
-            store.read_after(thread, 1).await.unwrap(),
+            store.read_after(session, 1).await.unwrap(),
             std::slice::from_ref(&second)
         );
-        assert_eq!(store.read_before(thread, 2, 5).await.unwrap(), [first]);
+        assert_eq!(store.read_before(session, 2, 5).await.unwrap(), [first]);
         assert_eq!(
-            store.read_before(thread, u64::MAX, 1).await.unwrap(),
+            store.read_before(session, u64::MAX, 1).await.unwrap(),
             [second]
         );
-        assert!(store.read_before(thread, 0, 5).await.unwrap().is_empty());
-        assert!(store.read_after(thread, u64::MAX).await.unwrap().is_empty());
+        assert!(store.read_before(session, 0, 5).await.unwrap().is_empty());
+        assert!(store
+            .read_after(session, u64::MAX)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
@@ -409,8 +413,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("events.sqlite");
         let store = SqliteEventStore::open(&path).await.unwrap();
-        let thread = ThreadId::new();
-        let first = store.append(thread, new_event("first")).await.unwrap();
+        let session = SessionId::new();
+        let first = store.append(session, new_event("first")).await.unwrap();
 
         let arguments = format!("{}0{}", "[".repeat(126), "]".repeat(126));
         let mut invalid = new_event("unused");
@@ -419,16 +423,16 @@ mod tests {
             tool_name: "echo".into(),
             arguments: serde_json::from_str(&arguments).unwrap(),
         });
-        let error = store.append(thread, invalid).await.unwrap_err();
+        let error = store.append(session, invalid).await.unwrap_err();
         assert!(
             matches!(error, CoreError::EventStore(message) if message.contains("recursion limit exceeded"))
         );
 
-        let second = store.append(thread, new_event("second")).await.unwrap();
+        let second = store.append(session, new_event("second")).await.unwrap();
         assert_eq!(second.log_position, first.log_position + 1);
         drop(store);
         let store = SqliteEventStore::open(&path).await.unwrap();
-        assert_eq!(store.read_after(thread, 0).await.unwrap(), [first, second]);
+        assert_eq!(store.read_after(session, 0).await.unwrap(), [first, second]);
     }
 
     #[cfg(unix)]
@@ -461,12 +465,12 @@ mod tests {
             .unwrap();
         let path =
             Path::new(directory.path().file_name().unwrap()).join("events.sqlite?mode=memory");
-        let thread = ThreadId::new();
+        let session = SessionId::new();
         let store = SqliteEventStore::open(&path).await.unwrap();
-        let first = store.append(thread, new_event("first")).await.unwrap();
+        let first = store.append(session, new_event("first")).await.unwrap();
         drop(store);
         let store = SqliteEventStore::open(&path).await.unwrap();
-        assert_eq!(store.read_after(thread, 0).await.unwrap(), [first]);
+        assert_eq!(store.read_after(session, 0).await.unwrap(), [first]);
     }
 
     #[tokio::test]
@@ -475,11 +479,11 @@ mod tests {
         let path = directory.path().join("events.sqlite");
         let store = SqliteEventStore::open(&path).await.unwrap();
         let other = SqliteEventStore::open(&path).await.unwrap();
-        let thread = ThreadId::new();
-        let mut subscription = store.subscribe(thread, 0).await.unwrap();
+        let session = SessionId::new();
+        let mut subscription = store.subscribe(session, 0).await.unwrap();
         let (left, right) = tokio::join!(
-            store.append(thread, new_event("left")),
-            other.append(thread, new_event("right"))
+            store.append(session, new_event("left")),
+            other.append(session, new_event("right"))
         );
         let mut expected = vec![left.unwrap(), right.unwrap()];
         expected.sort_by_key(|event| event.log_position);
@@ -491,7 +495,7 @@ mod tests {
         let (appended, received) = tokio::join!(
             async {
                 tokio::time::sleep(Duration::from_millis(20)).await;
-                other.append(thread, new_event("later")).await.unwrap()
+                other.append(session, new_event("later")).await.unwrap()
             },
             tokio::time::timeout(Duration::from_secs(2), subscription.next())
         );

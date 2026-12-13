@@ -1,8 +1,8 @@
-//! The only write path of a thread: append an event, then project it.
+//! The only write path of a session: append an event, then project it.
 
 use std::sync::Arc;
 
-use tapestry_protocol::{ConversationItem, Event, EventMsg, SubmissionId, ThreadId, TurnId};
+use tapestry_protocol::{ConversationItem, Event, EventMsg, SessionId, SubmissionId, TurnId};
 
 use crate::clock::Clock;
 use crate::error::CoreError;
@@ -10,14 +10,14 @@ use crate::projection::ConversationProjection;
 use crate::store::port::{EventStore, NewEvent, SessionLease};
 use crate::telemetry::TurnTrace;
 
-/// Records a thread's events and keeps its history projection current.
+/// Records a session's events and keeps its history projection current.
 ///
 /// Events are stamped with the current submission and turn, which the owner
 /// sets with [`Recorder::begin_submission`] and [`Recorder::set_turn`].
 pub struct Recorder {
     store: Arc<dyn EventStore>,
     clock: Arc<dyn Clock>,
-    thread_id: ThreadId,
+    session_id: SessionId,
     projection: ConversationProjection,
     submission_id: SubmissionId,
     turn_id: Option<TurnId>,
@@ -26,21 +26,21 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn new(store: Arc<dyn EventStore>, clock: Arc<dyn Clock>, thread_id: ThreadId) -> Self {
-        Self::with_projection(store, clock, thread_id, ConversationProjection::new())
+    pub fn new(store: Arc<dyn EventStore>, clock: Arc<dyn Clock>, session_id: SessionId) -> Self {
+        Self::with_projection(store, clock, session_id, ConversationProjection::new())
     }
 
     /// Continue from an existing projection, e.g. one folded from the log.
     pub fn with_projection(
         store: Arc<dyn EventStore>,
         clock: Arc<dyn Clock>,
-        thread_id: ThreadId,
+        session_id: SessionId,
         projection: ConversationProjection,
     ) -> Self {
         Self {
             store,
             clock,
-            thread_id,
+            session_id,
             projection,
             submission_id: SubmissionId::new(),
             turn_id: None,
@@ -57,8 +57,8 @@ impl Recorder {
         self.lease.is_some()
     }
 
-    pub fn thread_id(&self) -> ThreadId {
-        self.thread_id
+    pub fn session_id(&self) -> SessionId {
+        self.session_id
     }
 
     /// Stamp later events with `id` and no turn.
@@ -76,7 +76,7 @@ impl Recorder {
     }
 
     pub(crate) fn start_trace(&mut self, turn_id: TurnId) {
-        self.trace = Some(TurnTrace::new(self.thread_id, turn_id, self.submission_id));
+        self.trace = Some(TurnTrace::new(self.session_id, turn_id, self.submission_id));
     }
 
     pub(crate) fn trace_mut(&mut self) -> Option<&mut TurnTrace> {
@@ -95,9 +95,9 @@ impl Recorder {
         &self.store
     }
 
-    /// Read an immutable snapshot of the thread's complete event log.
+    /// Read an immutable snapshot of the session's complete event log.
     pub async fn events(&self) -> Result<Vec<Event>, CoreError> {
-        self.store.read_after(self.thread_id, 0).await
+        self.store.read_after(self.session_id, 0).await
     }
 
     /// Read only the model window after the latest persisted checkpoint.
@@ -105,7 +105,7 @@ impl Recorder {
         let mut events = self
             .store
             .read_after(
-                self.thread_id,
+                self.session_id,
                 self.projection.retained_from.saturating_sub(1),
             )
             .await?;
@@ -132,7 +132,7 @@ impl Recorder {
         let event = self
             .store
             .append_leased(
-                self.thread_id,
+                self.session_id,
                 NewEvent {
                     id: self.submission_id,
                     turn_id: self.turn_id,
@@ -163,8 +163,8 @@ mod tests {
         let store = Arc::new(InMemoryEventStore::new());
         let clock = Arc::new(FixedClock::new("2026-11-05", "UTC"));
         clock.set_unix_millis(42);
-        let thread = ThreadId::new();
-        let mut recorder = Recorder::new(store.clone(), clock, thread);
+        let session = SessionId::new();
+        let mut recorder = Recorder::new(store.clone(), clock, session);
 
         let sid = SubmissionId::new();
         let turn = TurnId::new();
@@ -178,8 +178,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            (event.id, event.log_position, event.thread_id, event.turn_id),
-            (sid, 1, thread, Some(turn))
+            (
+                event.id,
+                event.log_position,
+                event.session_id,
+                event.turn_id
+            ),
+            (sid, 1, session, Some(turn))
         );
         assert_eq!(event.timestamp_ms, 42);
         assert_eq!(recorder.messages(), [ConversationItem::user(None, "hi")]);
@@ -193,7 +198,7 @@ mod tests {
             .unwrap();
         assert_eq!(event.turn_id, None);
         assert_eq!(event.log_position, 2);
-        assert_eq!(store.read_after(thread, 0).await.unwrap().len(), 2);
+        assert_eq!(store.read_after(session, 0).await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -202,7 +207,7 @@ mod tests {
         let mut recorder = Recorder::new(
             store.clone(),
             Arc::new(FixedClock::new("2026-11-05", "UTC")),
-            ThreadId::new(),
+            SessionId::new(),
         );
         recorder
             .record(EventMsg::Warning(WarningEvent {

@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use caseless::{default_case_fold_str, Caseless};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tapestry_protocol::{Event, EventMsg, ThreadId, ToolCall, ToolResult, ToolSpec, TurnId};
+use tapestry_protocol::{Event, EventMsg, SessionId, ToolCall, ToolResult, ToolSpec, TurnId};
 
 use crate::{CoreError, EventStore, Tool};
 
@@ -19,7 +19,7 @@ const PAGE_SIZE: usize = 128;
 
 pub(crate) struct RecallHistoryTool {
     store: Arc<dyn EventStore>,
-    thread: ThreadId,
+    session: SessionId,
     before: u64,
 }
 
@@ -39,10 +39,10 @@ struct Match {
 }
 
 impl RecallHistoryTool {
-    pub(crate) fn new(store: Arc<dyn EventStore>, thread: ThreadId, before: u64) -> Self {
+    pub(crate) fn new(store: Arc<dyn EventStore>, session: SessionId, before: u64) -> Self {
         Self {
             store,
-            thread,
+            session,
             before,
         }
     }
@@ -54,7 +54,7 @@ impl RecallHistoryTool {
         while before > 1 {
             let page = self
                 .store
-                .read_before(self.thread, before, PAGE_SIZE)
+                .read_before(self.session, before, PAGE_SIZE)
                 .await?;
             for event in &page {
                 if let Some(found) = history_match(event, &query) {
@@ -197,11 +197,11 @@ mod tests {
     #[tokio::test]
     async fn recall_pages_past_nonmatching_events_and_returns_a_bounded_excerpt() {
         let store = Arc::new(InMemoryEventStore::new());
-        let thread = ThreadId::new();
+        let session = SessionId::new();
         let content = format!("{}İSTANBUL{}", "甲".repeat(700), "乙".repeat(700));
         store
             .append(
-                thread,
+                session,
                 event(EventMsg::UserMessage(UserMessageEvent {
                     content,
                     name: None,
@@ -212,7 +212,7 @@ mod tests {
         for _ in 0..PAGE_SIZE {
             store
                 .append(
-                    thread,
+                    session,
                     event(EventMsg::Warning(WarningEvent {
                         message: "İstanbul".into(),
                     })),
@@ -220,7 +220,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let recall = RecallHistoryTool::new(store, thread, PAGE_SIZE as u64 + 2);
+        let recall = RecallHistoryTool::new(store, session, PAGE_SIZE as u64 + 2);
         let result = recall
             .execute(&query(json!({"query": "  İstanbul ", "limit": 1})))
             .await;
@@ -241,11 +241,11 @@ mod tests {
     #[tokio::test]
     async fn recall_folds_unicode_case_and_keeps_original_excerpt() {
         let store = Arc::new(InMemoryEventStore::new());
-        let thread = ThreadId::new();
+        let session = SessionId::new();
         let content = format!("{} ΟΣ Straße {}", "ﬃ".repeat(700), "乙".repeat(700));
         store
             .append(
-                thread,
+                session,
                 event(EventMsg::UserMessage(UserMessageEvent {
                     content,
                     name: None,
@@ -253,7 +253,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let recall = RecallHistoryTool::new(store, thread, 2);
+        let recall = RecallHistoryTool::new(store, session, 2);
         let result = recall.execute(&query(json!({"query": "οσ STRASSE"}))).await;
         assert_eq!(result.status, ToolCallStatus::Completed);
         let output: serde_json::Value = serde_json::from_str(&result.output).unwrap();
@@ -265,7 +265,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_search_inputs_fail() {
         let recall =
-            RecallHistoryTool::new(Arc::new(InMemoryEventStore::new()), ThreadId::new(), 1);
+            RecallHistoryTool::new(Arc::new(InMemoryEventStore::new()), SessionId::new(), 1);
         for input in [
             json!({}),
             json!({"query": " "}),

@@ -48,7 +48,7 @@ history SHALL 只包含以下条目类型：用户消息、助手消息（文本
 投影遇到 `TurnStarted` 时 SHALL 丢弃此前所有尚未消费的系统提醒，使提醒不会跨回合送达。失效 MUST NOT 产生任何补偿事件。
 
 #### Scenario: 失败回合的提醒不带入下一回合
-- **WHEN** 回合记录了提醒后，模型请求失败，没有 `ModelRequestCompleted`，随后线程开始新回合
+- **WHEN** 回合记录了提醒后，模型请求失败，没有 `ModelRequestCompleted`，随后会话开始新回合
 - **THEN** 新回合第一次模型请求的消息不包含旧提醒
 
 ### Requirement: 有效提醒位于消息末尾

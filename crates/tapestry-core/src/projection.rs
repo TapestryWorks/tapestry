@@ -1,7 +1,7 @@
 //! Conversation as a projection of the event log.
 //!
 //! The conversation is never written directly: [`ConversationProjection::apply`]
-//! folds each appended event, so a thread's live projection and a fresh fold of
+//! folds each appended event, so a session's live projection and a fresh fold of
 //! its log are always equal.
 
 use std::collections::HashMap;
@@ -154,9 +154,10 @@ mod tests {
     use tapestry_protocol::{
         AssistantMessageDeltaEvent, AssistantMessageEvent, AssistantMessageStartEvent,
         EnvironmentContext, EnvironmentContextUpdatedEvent, ErrorEvent, MessageId,
-        ModelRequestCompletedEvent, ModelRequestStartedEvent, SubmissionId, SystemReminder,
-        SystemReminderEvent, ThreadId, ToolCall, ToolCallEndEvent, ToolCallId, ToolCallStatus,
-        TurnAbortReason, TurnAbortedEvent, TurnCompleteEvent, TurnStartedEvent, UserMessageEvent,
+        ModelRequestCompletedEvent, ModelRequestStartedEvent, SessionId, SubmissionId,
+        SystemReminder, SystemReminderEvent, ToolCall, ToolCallEndEvent, ToolCallId,
+        ToolCallStatus, TurnAbortReason, TurnAbortedEvent, TurnCompleteEvent, TurnStartedEvent,
+        UserMessageEvent,
     };
 
     use super::*;
@@ -178,7 +179,7 @@ mod tests {
             self.events.push(Event {
                 id: SubmissionId::new(),
                 log_position: self.events.len() as u64 + 1,
-                thread_id: ThreadId::new(),
+                session_id: SessionId::new(),
                 turn_id: self.turn,
                 timestamp_ms: 0,
                 msg,
@@ -254,7 +255,7 @@ mod tests {
         let event = |msg: EventMsg| Event {
             id: SubmissionId::new(),
             log_position: 1,
-            thread_id: ThreadId::new(),
+            session_id: SessionId::new(),
             turn_id: Some(turn),
             timestamp_ms: 0,
             msg,

@@ -2,16 +2,16 @@
 
 ## Purpose
 
-定义把一个 Tapestry 线程的事件转换为 AG-UI 1.0 事件流的映射规则：回合对应 run，助手消息和工具调用对应 AG-UI 的消息事件和工具事件，使 AG-UI 前端无需了解 Tapestry 事件即可渲染 agent 执行过程。
+定义把一个 Tapestry 会话的事件转换为 AG-UI 1.0 事件流的映射规则：回合对应 run，助手消息和工具调用对应 AG-UI 的消息事件和工具事件，使 AG-UI 前端无需了解 Tapestry 事件即可渲染 agent 执行过程。
 
 ## ADDED Requirements
 
 ### Requirement: 回合映射为 run
-转换器 SHALL 把回合映射为 AG-UI run：`threadId` 为线程 ID，`runId` 为回合 ID。`TurnStarted` SHALL 产生 `RUN_STARTED`，`TurnComplete` SHALL 产生 `RUN_FINISHED`。`TurnAborted` 和 `Error` SHALL 产生 `RUN_ERROR`，`TurnAborted` 的错误码为 `interrupted`。
+转换器 SHALL 把回合映射为 AG-UI run：`threadId` 为会话 ID，`runId` 为回合 ID。`TurnStarted` SHALL 产生 `RUN_STARTED`，`TurnComplete` SHALL 产生 `RUN_FINISHED`。`TurnAborted` 和 `Error` SHALL 产生 `RUN_ERROR`，`TurnAborted` 的错误码为 `interrupted`。
 
 #### Scenario: 成功回合的首尾
 - **WHEN** 转换一个成功回合的全部事件
-- **THEN** 第一条输出是带线程 ID 和回合 ID 的 `RUN_STARTED`，最后一条输出是 `RUN_FINISHED`
+- **THEN** 第一条输出是带会话 ID 和回合 ID 的 `RUN_STARTED`，最后一条输出是 `RUN_FINISHED`
 
 #### Scenario: 中断
 - **WHEN** 转换一个 `TurnAborted`

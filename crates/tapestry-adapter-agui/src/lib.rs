@@ -27,21 +27,21 @@ use tapestry_protocol::{
 pub enum AguiEvent {
     RunStarted {
         #[serde(rename = "threadId")]
-        thread_id: String,
+        session_id: String,
         #[serde(rename = "runId")]
         run_id: String,
         timestamp: u64,
     },
     RunFinished {
         #[serde(rename = "threadId")]
-        thread_id: String,
+        session_id: String,
         #[serde(rename = "runId")]
         run_id: String,
         timestamp: u64,
     },
     RunError {
         #[serde(rename = "threadId")]
-        thread_id: String,
+        session_id: String,
         #[serde(rename = "runId")]
         run_id: String,
         message: String,
@@ -110,12 +110,12 @@ pub enum AguiEvent {
     },
 }
 
-/// Stateful adapter for one thread's event stream.
+/// Stateful adapter for one session's event stream.
 pub struct AguiAdapter {
     custom: EventFilter,
     open_text: Option<MessageId>,
     open_run: Option<TurnId>,
-    thread_id: Option<String>,
+    session_id: Option<String>,
     last_timestamp: u64,
 }
 
@@ -132,7 +132,7 @@ impl AguiAdapter {
             custom,
             open_text: None,
             open_run: None,
-            thread_id: None,
+            session_id: None,
             last_timestamp: 0,
         }
     }
@@ -197,9 +197,9 @@ impl AguiAdapter {
     fn run_error(&mut self, event: &Event, message: String, code: String) -> Vec<AguiEvent> {
         let mut output = self.close_text(event.timestamp_ms);
         let run_id = event.turn_id.or(self.open_run);
-        if let (Some(run_id), Some(thread_id)) = (run_id, self.thread_id.clone()) {
+        if let (Some(run_id), Some(session_id)) = (run_id, self.session_id.clone()) {
             output.push(AguiEvent::RunError {
-                thread_id,
+                session_id,
                 run_id: run_id.to_string(),
                 message,
                 code,
@@ -216,7 +216,7 @@ impl EventAdapter for AguiAdapter {
 
     fn adapt(&mut self, event: &Event) -> Vec<Self::Output> {
         self.last_timestamp = event.timestamp_ms;
-        self.thread_id = Some(event.thread_id.to_string());
+        self.session_id = Some(event.session_id.to_string());
         match &event.msg {
             EventMsg::TurnStarted(_) => {
                 let Some(run_id) = event.turn_id else {
@@ -224,7 +224,7 @@ impl EventAdapter for AguiAdapter {
                 };
                 self.open_run = Some(run_id);
                 vec![AguiEvent::RunStarted {
-                    thread_id: event.thread_id.to_string(),
+                    session_id: event.session_id.to_string(),
                     run_id: run_id.to_string(),
                     timestamp: event.timestamp_ms,
                 }]
@@ -292,7 +292,7 @@ impl EventAdapter for AguiAdapter {
                 let mut output = self.close_text(event.timestamp_ms);
                 if let Some(run_id) = self.open_run.take() {
                     output.push(AguiEvent::RunFinished {
-                        thread_id: event.thread_id.to_string(),
+                        session_id: event.session_id.to_string(),
                         run_id: run_id.to_string(),
                         timestamp: event.timestamp_ms,
                     });
@@ -316,9 +316,9 @@ impl EventAdapter for AguiAdapter {
 
     fn finish(&mut self) -> Vec<Self::Output> {
         let mut output = self.close_text(self.last_timestamp);
-        if let (Some(run_id), Some(thread_id)) = (self.open_run.take(), self.thread_id.clone()) {
+        if let (Some(run_id), Some(session_id)) = (self.open_run.take(), self.session_id.clone()) {
             output.push(AguiEvent::RunError {
-                thread_id,
+                session_id,
                 run_id: run_id.to_string(),
                 message: "event stream ended before the run completed".into(),
                 code: "stream_ended".into(),
@@ -337,7 +337,7 @@ mod tests {
         AssistantMessageDeltaEvent, AssistantMessageEvent, AssistantMessageStartEvent,
         EnvironmentContext, EnvironmentContextUpdatedEvent, ErrorEvent, Event, FinishReason,
         MessageId, ModelRequestCompletedEvent, ModelRequestStartedEvent, SessionConfiguredEvent,
-        SubmissionId, SystemReminder, SystemReminderEvent, ThreadId, TokenCountEvent, TokenUsage,
+        SessionId, SubmissionId, SystemReminder, SystemReminderEvent, TokenCountEvent, TokenUsage,
         ToolCall, ToolCallBeginEvent, ToolCallEndEvent, ToolCallId, ToolResult, TurnAbortReason,
         TurnAbortedEvent, TurnCompleteEvent, TurnId, TurnStartedEvent, UserMessageEvent,
         WarningEvent,
@@ -347,7 +347,7 @@ mod tests {
         Event {
             id: SubmissionId::new(),
             log_position,
-            thread_id: ThreadId::new(),
+            session_id: SessionId::new(),
             turn_id,
             timestamp_ms: log_position * 10,
             msg,
@@ -377,19 +377,19 @@ mod tests {
     #[test]
     fn wire_format_uses_agui_names_camel_case_and_timestamp() {
         let value = serde_json::to_value(AguiEvent::RunStarted {
-            thread_id: "thread".into(),
+            session_id: "session".into(),
             run_id: "run".into(),
             timestamp: 123,
         })
         .unwrap();
         assert_eq!(
             value,
-            json!({"type":"RUN_STARTED","threadId":"thread","runId":"run","timestamp":123})
+            json!({"type":"RUN_STARTED","threadId":"session","runId":"run","timestamp":123})
         );
         assert_eq!(
             serde_json::from_value::<AguiEvent>(value).unwrap(),
             AguiEvent::RunStarted {
-                thread_id: "thread".into(),
+                session_id: "session".into(),
                 run_id: "run".into(),
                 timestamp: 123,
             }
@@ -399,10 +399,10 @@ mod tests {
     #[test]
     fn successful_run_has_run_and_step_boundaries() {
         let turn = id();
-        let thread = ThreadId::new();
+        let session = SessionId::new();
         let mut adapter = AguiAdapter::default();
         let mut start = event(1, Some(turn), EventMsg::TurnStarted(TurnStartedEvent {}));
-        start.thread_id = thread;
+        start.session_id = session;
         let events = [
             start,
             event(
@@ -432,7 +432,7 @@ mod tests {
         ];
         let output = collect(&mut adapter, &events);
         assert!(
-            matches!(output.first(), Some(AguiEvent::RunStarted { thread_id: t, run_id, timestamp: 10 }) if t == &thread.to_string() && run_id == &turn.to_string())
+            matches!(output.first(), Some(AguiEvent::RunStarted { session_id: t, run_id, timestamp: 10 }) if t == &session.to_string() && run_id == &turn.to_string())
         );
         assert!(
             matches!(output[1], AguiEvent::StepStarted { ref step_name, .. } if step_name == "model_request:0")
@@ -700,7 +700,7 @@ mod tests {
         ));
         let _ = (
             SessionConfiguredEvent {
-                thread_id: ThreadId::new(),
+                session_id: SessionId::new(),
                 model: "m".into(),
             },
             UserMessageEvent {

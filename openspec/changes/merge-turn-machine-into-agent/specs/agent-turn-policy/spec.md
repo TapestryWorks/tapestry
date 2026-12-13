@@ -18,10 +18,10 @@
 - **THEN** 行为与 `react-turn-loop` 的超限强制收尾要求一致，回合以 `exceed_max_iters` 结束
 
 ### Requirement: 每个回合使用独立的策略实例
-系统 SHALL 在每个回合开始时创建一个新的策略实例，并传入当时的线程配置。策略状态 SHALL NOT 跨回合保留。
+系统 SHALL 在每个回合开始时创建一个新的策略实例，并传入当时的会话配置。策略状态 SHALL NOT 跨回合保留。
 
 #### Scenario: 两个回合互不影响
-- **WHEN** 同一线程连续执行两个回合，第一个回合的策略记录了迭代计数
+- **WHEN** 同一会话连续执行两个回合，第一个回合的策略记录了迭代计数
 - **THEN** 第二个回合的策略从初始状态开始，迭代计数为 0
 
 ### Requirement: 策略决定是否继续与如何调用模型
@@ -44,11 +44,11 @@
 
 #### Scenario: 策略伪造调用
 - **WHEN** 策略返回了一个不在模型输出中的工具调用
-- **THEN** 回合终止，线程边界发出 `Error`，且该调用没有被执行
+- **THEN** 回合终止，会话边界发出 `Error`，且该调用没有被执行
 
 #### Scenario: 不提供工具时策略仍保留调用
 - **WHEN** 本次模型调用不提供工具，模型仍返回工具调用，而策略保留了其中一个
-- **THEN** 回合终止，线程边界发出 `Error`，且该调用没有被执行
+- **THEN** 回合终止，会话边界发出 `Error`，且该调用没有被执行
 
 ### Requirement: 被丢弃的调用由驱动器发出警告
 当策略丢弃了模型返回的工具调用时，系统 SHALL 在记录助手消息之后发出一条 `Warning`，说明被丢弃的调用数量。策略本身不能记录事件。
@@ -69,7 +69,7 @@
 
 #### Scenario: 策略无限循环
 - **WHEN** 自定义策略在每次模型输出后都要求再调用模型
-- **THEN** 系统最多发起 `max_tool_iterations + 1` 次模型调用，随后回合终止，线程边界发出 `Error`
+- **THEN** 系统最多发起 `max_tool_iterations + 1` 次模型调用，随后回合终止，会话边界发出 `Error`
 
 ### Requirement: 事件契约不受策略影响
 无论使用哪种策略，系统 SHALL 保持事件契约：回合以 `TurnStarted` 开始，每次模型调用由 `ModelRequestStarted`/`ModelRequestCompleted` 包围，同一迭代的工具事件位于二者之间，`ToolCallBegin`/`ToolCallEnd` 成对出现，最后依次是 `TokenCount` 和 `TurnComplete`。

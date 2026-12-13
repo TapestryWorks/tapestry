@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn request_and_response_round_trip() {
         let submission_id = crate::SubmissionId::new();
-        let thread_id = crate::ThreadId::new();
+        let session_id = crate::SessionId::new();
         let turn_id = crate::TurnId::new();
         let message_id = crate::MessageId::new();
         let call = ToolCall::new(
@@ -256,7 +256,7 @@ mod tests {
                 Event {
                     id: submission_id,
                     log_position: 1,
-                    thread_id,
+                    session_id,
                     turn_id: Some(turn_id),
                     timestamp_ms: 100,
                     msg: EventMsg::UserMessage(UserMessageEvent {
@@ -267,7 +267,7 @@ mod tests {
                 Event {
                     id: submission_id,
                     log_position: 2,
-                    thread_id,
+                    session_id,
                     turn_id: Some(turn_id),
                     timestamp_ms: 101,
                     msg: EventMsg::AssistantMessage(AssistantMessageEvent {
@@ -279,7 +279,7 @@ mod tests {
                 Event {
                     id: submission_id,
                     log_position: 3,
-                    thread_id,
+                    session_id,
                     turn_id: Some(turn_id),
                     timestamp_ms: 102,
                     msg: EventMsg::ToolCallEnd(ToolCallEndEvent {
@@ -290,7 +290,7 @@ mod tests {
                 Event {
                     id: submission_id,
                     log_position: 4,
-                    thread_id,
+                    session_id,
                     turn_id: Some(turn_id),
                     timestamp_ms: 103,
                     msg: EventMsg::SystemReminder(SystemReminderEvent {
@@ -318,7 +318,7 @@ mod tests {
             "provider/call-7"
         );
         assert_eq!(value["events"][0]["id"], submission_id.to_string());
-        assert_eq!(value["events"][0]["thread_id"], thread_id.to_string());
+        assert_eq!(value["events"][0]["session_id"], session_id.to_string());
         assert_eq!(value["events"][0]["turn_id"], turn_id.to_string());
         assert_eq!(
             value["events"][1]["msg"]["message_id"],

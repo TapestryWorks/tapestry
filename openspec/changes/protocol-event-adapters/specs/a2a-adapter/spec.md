@@ -2,16 +2,16 @@
 
 ## Purpose
 
-定义把一个 Tapestry 线程的事件转换为 A2A 1.0 流式响应的映射规则：回合对应 task，助手文本对应 artifact，回合结束对应终态状态更新（A2A 1.0 中不再有 final 标记，由终态本身表示结束），使其他 A2A agent 可以把 Tapestry 当作标准的 A2A 任务执行方。
+定义把一个 Tapestry 会话的事件转换为 A2A 1.0 流式响应的映射规则：回合对应 task，助手文本对应 artifact，回合结束对应终态状态更新（A2A 1.0 中不再有 final 标记，由终态本身表示结束），使其他 A2A agent 可以把 Tapestry 当作标准的 A2A 任务执行方。
 
 ## ADDED Requirements
 
 ### Requirement: 回合映射为任务
-转换器 SHALL 把回合映射为 A2A task：task ID 为回合 ID，context ID 为线程 ID。`TurnStarted` SHALL 产生一个状态为 working 的 task 快照。
+转换器 SHALL 把回合映射为 A2A task：task ID 为回合 ID，context ID 为会话 ID。`TurnStarted` SHALL 产生一个状态为 working 的 task 快照。
 
 #### Scenario: 回合开始
 - **WHEN** 转换 `TurnStarted`
-- **THEN** 输出一个 task，其 ID 为回合 ID、context ID 为线程 ID、状态为 working
+- **THEN** 输出一个 task，其 ID 为回合 ID、context ID 为会话 ID、状态为 working
 
 ### Requirement: 助手文本映射为 artifact
 有文本的助手消息 SHALL 映射为一个 artifact，artifact ID 为该消息的 `message_id`。每个 `AssistantMessageDelta` SHALL 产生一次 artifact 更新：该消息的第一次更新不追加，之后的更新追加，且都不是最后一块。`AssistantMessage` SHALL 用完整文本产生一次不追加、标记为最后一块的更新。没有文本的助手消息 MUST NOT 产生 artifact 更新。

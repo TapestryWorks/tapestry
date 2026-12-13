@@ -7,11 +7,11 @@
 ## ADDED Requirements
 
 ### Requirement: 共享资源池
-engine SHALL 维护一个 LLM、一组工具、一组 skill、一组 MCP server 和一组按名称注册的 agent 实现（内置 `react`），并在构建时连接所有 MCP server。由同一 engine 创建的线程 MUST 共享这些资源。
+engine SHALL 维护一个 LLM、一组工具、一组 skill、一组 MCP server 和一组按名称注册的 agent 实现（内置 `react`），并在构建时连接所有 MCP server。由同一 engine 创建的会话 MUST 共享这些资源。
 
-#### Scenario: 线程共享资源
-- **WHEN** 同一 engine 创建两个线程，且两者都未选择 profile
-- **THEN** 两个线程的模型请求使用同一个 LLM，并看到相同的工具规格
+#### Scenario: 会话共享资源
+- **WHEN** 同一 engine 创建两个会话，且两者都未选择 profile
+- **THEN** 两个会话的模型请求使用同一个 LLM，并看到相同的工具规格
 
 ### Requirement: 构建整体失败
 engine 构建时，任一 MCP server 连接失败、skill 校验失败、工具名重复，或注册工具占用了框架工具名时，构建 MUST 整体失败并返回错误，不得产生部分可用的 engine。
@@ -21,14 +21,14 @@ engine 构建时，任一 MCP server 连接失败、skill 校验失败、工具�
 - **THEN** 构建失败
 
 ### Requirement: 配置优先级
-每个回合的生效配置 SHALL 按以下顺序逐字段覆盖得出：内置默认值、线程 `UpdateSettings`、engine 全局默认值、所选 agent profile。只有设置了值的字段才会覆盖，engine 配置 MUST 拥有最高优先级。
+每个回合的生效配置 SHALL 按以下顺序逐字段覆盖得出：内置默认值、会话 `UpdateSettings`、engine 全局默认值、所选 agent profile。只有设置了值的字段才会覆盖，engine 配置 MUST 拥有最高优先级。
 
-#### Scenario: engine 覆盖线程设置
-- **WHEN** engine 全局默认 system prompt 为 `A`，线程通过 `UpdateSettings` 设置为 `B`
+#### Scenario: engine 覆盖会话设置
+- **WHEN** engine 全局默认 system prompt 为 `A`，会话通过 `UpdateSettings` 设置为 `B`
 - **THEN** 模型请求的 system prompt 基于 `A`
 
-#### Scenario: 线程设置补充未设置字段
-- **WHEN** engine 未设置 `max_tool_iterations`，线程设置为 `2`
+#### Scenario: 会话设置补充未设置字段
+- **WHEN** engine 未设置 `max_tool_iterations`，会话设置为 `2`
 - **THEN** 回合最多执行 3 次模型调用
 
 #### Scenario: profile 覆盖全局默认值
@@ -36,7 +36,7 @@ engine 构建时，任一 MCP server 连接失败、skill 校验失败、工具�
 - **THEN** 生效 model 为 `m2`
 
 ### Requirement: 每回合解析与热更新
-线程 SHALL 在每个回合开始时读取 engine 当前配置快照，并在整个回合内使用该快照。engine 配置更新 MUST 从下一个开始的回合生效，不影响进行中的回合。
+会话 SHALL 在每个回合开始时读取 engine 当前配置快照，并在整个回合内使用该快照。engine 配置更新 MUST 从下一个开始的回合生效，不影响进行中的回合。
 
 #### Scenario: 更新后下一回合生效
 - **WHEN** 第一回合完成后把全局 system prompt 从 `A` 更新为 `C`，再开始第二回合
@@ -93,20 +93,20 @@ agent profile SHALL 可以按名称选择已注册的 agent 实现，未指定�
 - **WHEN** engine 注册了名为 `planner` 的 agent 实现，profile 选择 `planner`
 - **THEN** 使用该 profile 的回合由 `planner` 实现驱动
 
-### Requirement: 线程选择 profile
-线程 SHALL 在创建时可选地指定 profile 名称，未指定时使用全局资源和全局默认值。创建时指定不存在的 profile MUST 失败。如果热更新删除了线程所用的 profile，该线程之后的 `StartTurn` MUST 以关联该提交的 `Error` 事件结束。
+### Requirement: 会话选择 profile
+会话 SHALL 在创建时可选地指定 profile 名称，未指定时使用全局资源和全局默认值。创建时指定不存在的 profile MUST 失败。如果热更新删除了会话所用的 profile，该会话之后的 `StartTurn` MUST 以关联该提交的 `Error` 事件结束。
 
 #### Scenario: 未知 profile
-- **WHEN** 以不存在的 profile 名创建线程
+- **WHEN** 以不存在的 profile 名创建会话
 - **THEN** 创建失败并返回输入错误
 
 #### Scenario: profile 被移除
-- **WHEN** 线程使用 profile `coder`，之后热更新移除了 `coder`，再提交 `StartTurn`
-- **THEN** 该提交产生 `Error` 事件，线程仍可处理后续提交
+- **WHEN** 会话使用 profile `coder`，之后热更新移除了 `coder`，再提交 `StartTurn`
+- **THEN** 该提交产生 `Error` 事件，会话仍可处理后续提交
 
 ### Requirement: SessionConfigured 报告生效模型
 第一次 `UpdateSettings` 产生的 `SessionConfigured` 事件中的 model SHALL 为当时按配置优先级解析出的生效 model。
 
 #### Scenario: engine 覆盖 model
-- **WHEN** engine 全局默认 model 为 `m1`，线程以 model `m2` 发送第一次 `UpdateSettings`
+- **WHEN** engine 全局默认 model 为 `m1`，会话以 model `m2` 发送第一次 `UpdateSettings`
 - **THEN** `SessionConfigured` 中的 model 为 `m1`

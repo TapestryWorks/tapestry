@@ -3,18 +3,18 @@
 ## ADDED Requirements
 
 ### Requirement: 事件信封
-每个事件 SHALL 携带：触发它的提交 ID（`id`）、线程日志位置 `log_position`、`thread_id`、Unix 毫秒时间戳 `timestamp_ms`，以及属于某个回合时的 `turn_id`。`log_position` 由存储分配，从 1 开始且连续递增。`turn_id` 只出现在信封上，事件载荷中 MUST NOT 重复出现；不属于任何回合的事件，信封中 MUST 省略 `turn_id`。
+每个事件 SHALL 携带：触发它的提交 ID（`id`）、会话日志位置 `log_position`、`session_id`、Unix 毫秒时间戳 `timestamp_ms`，以及属于某个回合时的 `turn_id`。`log_position` 由存储分配，从 1 开始且连续递增。`turn_id` 只出现在信封上，事件载荷中 MUST NOT 重复出现；不属于任何回合的事件，信封中 MUST 省略 `turn_id`。
 
 #### Scenario: 回合事件带 turn_id
 - **WHEN** 序列化一个回合内的 `ToolCallBegin` 事件
-- **THEN** 信封包含 `id`、`log_position`、`thread_id`、`timestamp_ms`、`turn_id`，`msg` 内不包含 `turn_id`
+- **THEN** 信封包含 `id`、`log_position`、`session_id`、`timestamp_ms`、`turn_id`，`msg` 内不包含 `turn_id`
 
 #### Scenario: 非回合事件省略 turn_id
 - **WHEN** 序列化 `SessionConfigured` 事件
 - **THEN** 信封中不包含 `turn_id` 字段
 
 ### Requirement: UserMessage 事件
-回合开始后，线程 SHALL 发出一条 `UserMessage`，携带本回合用户消息的 `content` 和可选的 `name`，内容与写入 history 的用户消息一致。
+回合开始后，会话 SHALL 发出一条 `UserMessage`，携带本回合用户消息的 `content` 和可选的 `name`，内容与写入 history 的用户消息一致。
 
 #### Scenario: 带发言者名称
 - **WHEN** 客户端提交 `start_turn { content: "hi", name: "alice" }`
@@ -35,7 +35,7 @@
 回合向 history 追加环境上下文条目时，系统 SHALL 发出 `EnvironmentContextUpdated`，携带与该条目相同的完整快照。没有追加时 MUST NOT 发出。
 
 #### Scenario: 首个回合注入时间上下文
-- **WHEN** 时间上下文开启的线程执行第一个回合
+- **WHEN** 时间上下文开启的会话执行第一个回合
 - **THEN** 该回合在 `UserMessage` 之前发出携带日期和时区的 `EnvironmentContextUpdated`
 
 ### Requirement: SystemReminder 事件

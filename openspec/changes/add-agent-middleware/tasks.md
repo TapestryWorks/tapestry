@@ -12,7 +12,7 @@
 - [x] 2.3 接入 `before_model`（组装请求后、`stream` 前）和 `after_model`（拿到最终响应后、`on_model_output` 前）；测试改写 system prompt 后模型收到新请求且无新增事件，以及把 `hello` 改为 `HELLO` 后 `AssistantMessage`、history 和 `last_agent_message` 都随之变化
 - [x] 2.4 在 `run_tool` 中接入 `before_tool`（`ToolCallBegin` 前，执行后恢复 id 和 name，遇到 `Skip` 时停止后续 `before_tool`）和 `after_tool`（`ToolCallEnd` 前，逆序，结束后回写 id 和 name）；测试以下情况：echo 参数改写为 `patched`、改动 id 和 name 无效、`Skip` 时不执行工具且 Begin/End 成对、`after_tool` 改写为 `rewritten` 后进入下一次请求的 history、跳过时 `after_tool` 仍被调用、未知工具时也调用钩子
 - [x] 2.5 多中间件测试：注册 A、B，断言每个节点前置钩子按 A→B、后置钩子按 B→A 调用；A 把参数改为 `a`、B 追加 `b` 后输出为 `ab`
-- [x] 2.6 错误与状态测试：`before_model` 报错时模型不被调用、回合没有 `TurnComplete`、不调用 `after_turn`；在 `thread.rs` 中通过 `ThreadBuilder::agent` 注入带中间件的 `AgentLoop`，断言出现与提交关联的 `Error` 事件；再验证一个计数中间件在同一线程两个 echo 回合后计数为 2，且日志中没有额外事件
+- [x] 2.6 错误与状态测试：`before_model` 报错时模型不被调用、回合没有 `TurnComplete`、不调用 `after_turn`；在 `session.rs` 中通过 `SessionBuilder::agent` 注入带中间件的 `AgentLoop`，断言出现与提交关联的 `Error` 事件；再验证一个计数中间件在同一会话两个 echo 回合后计数为 2，且日志中没有额外事件
 
 ## 3. 文档与整体验证
 

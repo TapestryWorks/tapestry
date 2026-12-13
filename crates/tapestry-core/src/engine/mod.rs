@@ -2,8 +2,8 @@
 //! pool, named agent implementations and middleware, with a hot-swappable
 //! [`EngineConfig`] resolved fresh for every turn.
 //!
-//! The engine is the only turn driver: every thread, including the
-//! [`crate::TapestryThread::builder`] shortcut, runs its turns through
+//! The engine is the only turn driver: every session, including the
+//! [`crate::TapestrySession::builder`] shortcut, runs its turns through
 //! [`AgentEngine`] and the shared `turn::drive_turn` kernel.
 
 mod agent_engine;

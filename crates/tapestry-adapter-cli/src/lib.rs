@@ -12,7 +12,7 @@
 //! | `AssistantMessage` | `<content>` (no prefix) |
 //! | `AssistantMessageDelta` (opt-in) | raw delta text |
 //!
-//! One adapter instance handles one thread.
+//! One adapter instance handles one session.
 
 use std::fmt;
 
@@ -152,14 +152,14 @@ mod tests {
 
     fn events(msgs: Vec<EventMsg>) -> Vec<Event> {
         let id = SubmissionId::new();
-        let thread_id = ThreadId::new();
+        let session_id = SessionId::new();
         let turn_id = TurnId::new();
         msgs.into_iter()
             .enumerate()
             .map(|(i, msg)| Event {
                 id,
                 log_position: i as u64 + 1,
-                thread_id,
+                session_id,
                 turn_id: Some(turn_id),
                 timestamp_ms: 100 + i as u64,
                 msg,
@@ -206,7 +206,7 @@ mod tests {
     fn every_event() -> Vec<Event> {
         events(vec![
             EventMsg::SessionConfigured(SessionConfiguredEvent {
-                thread_id: ThreadId::new(),
+                session_id: SessionId::new(),
                 model: "m".into(),
             }),
             EventMsg::TurnStarted(TurnStartedEvent {}),

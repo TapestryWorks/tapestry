@@ -7,7 +7,7 @@
 
 #### Scenario: 模型调用失败
 - **WHEN** 模型调用返回错误
-- **THEN** 回合终止，并由线程边界发出带该回合 `turn_id` 的 `Error`；history 中不存在没有对应工具结果的工具调用
+- **THEN** 回合终止，并由会话边界发出带该回合 `turn_id` 的 `Error`；history 中不存在没有对应工具结果的工具调用
 
 #### Scenario: 事件通道关闭
 - **WHEN** 事件存储拒绝追加事件

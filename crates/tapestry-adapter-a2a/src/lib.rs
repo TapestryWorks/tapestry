@@ -19,7 +19,7 @@
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
-use tapestry_protocol::{Event, EventAdapter, EventMsg, MessageId, ThreadId, TurnId};
+use tapestry_protocol::{Event, EventAdapter, EventMsg, MessageId, SessionId, TurnId};
 
 /// A2A `StreamResponse` oneof. Serde's externally tagged representation
 /// produces exactly one top-level field for each response.
@@ -108,10 +108,10 @@ pub struct TaskArtifactUpdateEvent {
     pub last_chunk: bool,
 }
 
-/// Stateful adapter for one thread's event stream.
+/// Stateful adapter for one session's event stream.
 #[derive(Default)]
 pub struct A2aAdapter {
-    active: Vec<(TurnId, ThreadId)>,
+    active: Vec<(TurnId, SessionId)>,
     terminal: HashSet<TurnId>,
     artifact_started: HashSet<MessageId>,
 }
@@ -125,10 +125,10 @@ impl A2aAdapter {
         self.active.iter().any(|(id, _)| *id == turn_id)
     }
 
-    fn context_for(&self, turn_id: TurnId) -> Option<ThreadId> {
+    fn context_for(&self, turn_id: TurnId) -> Option<SessionId> {
         self.active
             .iter()
-            .find_map(|(id, thread_id)| (*id == turn_id).then_some(*thread_id))
+            .find_map(|(id, session_id)| (*id == turn_id).then_some(*session_id))
     }
 
     fn status_update(
@@ -171,7 +171,7 @@ impl A2aAdapter {
         }
         Some(StreamResponse::ArtifactUpdate(TaskArtifactUpdateEvent {
             task_id: turn_id.to_string(),
-            context_id: event.thread_id.to_string(),
+            context_id: event.session_id.to_string(),
             artifact: Artifact {
                 artifact_id: message_id.to_string(),
                 parts: vec![Part { text }],
@@ -203,11 +203,11 @@ impl EventAdapter for A2aAdapter {
                     return Vec::new();
                 }
                 if !self.is_active(turn_id) {
-                    self.active.push((turn_id, event.thread_id));
+                    self.active.push((turn_id, event.session_id));
                 }
                 vec![StreamResponse::Task(Task {
                     id: turn_id.to_string(),
-                    context_id: event.thread_id.to_string(),
+                    context_id: event.session_id.to_string(),
                     status: TaskStatus {
                         state: TaskState::Working,
                         message: None,
@@ -273,17 +273,17 @@ impl EventAdapter for A2aAdapter {
         let active = std::mem::take(&mut self.active);
         active
             .into_iter()
-            .map(|(turn_id, thread_id)| {
+            .map(|(turn_id, session_id)| {
                 self.terminal.insert(turn_id);
                 StreamResponse::StatusUpdate(TaskStatusUpdateEvent {
                     task_id: turn_id.to_string(),
-                    context_id: thread_id.to_string(),
+                    context_id: session_id.to_string(),
                     status: TaskStatus {
                         state: TaskState::Failed,
                         message: Some(Message {
                             message_id: format!("{turn_id}:status"),
                             task_id: turn_id.to_string(),
-                            context_id: thread_id.to_string(),
+                            context_id: session_id.to_string(),
                             role: Role::Agent,
                             parts: vec![Part {
                                 text: "event stream ended before task completed".into(),
@@ -303,7 +303,7 @@ mod tests {
     use serde_json::{json, Value};
     use tapestry_protocol::{
         AssistantMessageDeltaEvent, AssistantMessageEvent, AssistantMessageStartEvent, ErrorEvent,
-        Event, FinishReason, SubmissionId, ThreadId, ToolCall, ToolCallId, TurnAbortReason,
+        Event, FinishReason, SessionId, SubmissionId, ToolCall, ToolCallId, TurnAbortReason,
         TurnAbortedEvent, TurnCompleteEvent, TurnStartedEvent,
     };
 
@@ -311,7 +311,7 @@ mod tests {
         Event {
             id: SubmissionId::new(),
             log_position,
-            thread_id: ThreadId::new(),
+            session_id: SessionId::new(),
             turn_id,
             timestamp_ms: log_position * 10,
             msg,
@@ -338,7 +338,7 @@ mod tests {
         let values = [
             response_value(&StreamResponse::Task(Task {
                 id: "turn".into(),
-                context_id: "thread".into(),
+                context_id: "session".into(),
                 status: TaskStatus {
                     state: TaskState::Working,
                     message: None,
@@ -347,7 +347,7 @@ mod tests {
             })),
             response_value(&StreamResponse::StatusUpdate(TaskStatusUpdateEvent {
                 task_id: "turn".into(),
-                context_id: "thread".into(),
+                context_id: "session".into(),
                 status: TaskStatus {
                     state: TaskState::Completed,
                     message: None,
@@ -356,7 +356,7 @@ mod tests {
             })),
             response_value(&StreamResponse::ArtifactUpdate(TaskArtifactUpdateEvent {
                 task_id: "turn".into(),
-                context_id: "thread".into(),
+                context_id: "session".into(),
                 artifact: Artifact {
                     artifact_id: "message".into(),
                     parts: vec![Part { text: "hi".into() }],
@@ -372,7 +372,7 @@ mod tests {
                 match value.as_object().unwrap().keys().next().unwrap().as_str() {
                     "task" => StreamResponse::Task(Task {
                         id: "turn".into(),
-                        context_id: "thread".into(),
+                        context_id: "session".into(),
                         status: TaskStatus {
                             state: TaskState::Working,
                             message: None,
@@ -381,7 +381,7 @@ mod tests {
                     }),
                     "statusUpdate" => StreamResponse::StatusUpdate(TaskStatusUpdateEvent {
                         task_id: "turn".into(),
-                        context_id: "thread".into(),
+                        context_id: "session".into(),
                         status: TaskStatus {
                             state: TaskState::Completed,
                             message: None,
@@ -390,7 +390,7 @@ mod tests {
                     }),
                     _ => StreamResponse::ArtifactUpdate(TaskArtifactUpdateEvent {
                         task_id: "turn".into(),
-                        context_id: "thread".into(),
+                        context_id: "session".into(),
                         artifact: Artifact {
                             artifact_id: "message".into(),
                             parts: vec![Part { text: "hi".into() }],

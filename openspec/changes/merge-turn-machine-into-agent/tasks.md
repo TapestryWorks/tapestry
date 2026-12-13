@@ -13,14 +13,14 @@
 - [x] 2.3 使用自定义策略补充行为测试：纯文本后强制再跑一轮（两组 `ModelRequestStarted`/`ModelRequestCompleted`，结束原因由策略给出）；只保留第二个调用（只执行第二个调用，助手消息只含该调用，并出现提及 1 个被忽略调用的 `Warning`）；策略收到的结果顺序和 ID 与调用一致；断言 spec 中自定义策略下的完整事件顺序
 - [x] 2.4 每个回合使用独立策略实例的测试：工厂闭包统计创建次数，同一 `AgentLoop` 跑两个回合后创建次数为 2，且第二个回合的策略从初始状态开始；验证 `cargo test -p tapestry-core agent_loop` 通过
 
-## 3. 线程装配
+## 3. 会话装配
 
-- [x] 3.1 把 `ThreadBuilder::agent(Arc<dyn Agent>)` 替换为 `agent_loop(AgentLoop)`，线程侧改为持有 `Arc<AgentLoop>`，`process_submission` 接收 `&AgentLoop`；更新 `thread.rs` 中两个使用中间件的测试；新增一个通过 `agent_loop` 注入自定义策略工厂的线程测试，断言策略生效，且出现与提交关联的 `TurnComplete`；验证 `cargo test -p tapestry-core thread` 通过
-- [x] 3.2 检查 `tapestry-cli` 和 examples 是否引用了 `ThreadBuilder::agent`、`TurnMachine` 或 `Agent`，有引用就同步修改；验证 `cargo check --workspace` 通过
+- [x] 3.1 把 `SessionBuilder::agent(Arc<dyn Agent>)` 替换为 `agent_loop(AgentLoop)`，会话侧改为持有 `Arc<AgentLoop>`，`process_submission` 接收 `&AgentLoop`；更新 `session.rs` 中两个使用中间件的测试；新增一个通过 `agent_loop` 注入自定义策略工厂的会话测试，断言策略生效，且出现与提交关联的 `TurnComplete`；验证 `cargo test -p tapestry-core session` 通过
+- [x] 3.2 检查 `tapestry-cli` 和 examples 是否引用了 `SessionBuilder::agent`、`TurnMachine` 或 `Agent`，有引用就同步修改；验证 `cargo check --workspace` 通过
 
 ## 4. 文档与整体验证
 
-- [x] 4.1 更新 `docs/architecture.md`：Codex 映射表、turn/agent 章节（`Agent` 策略与 `AgentLoop` 驱动器的职责、驱动器不变量）、时序图参与者（`TurnMachine` 改为 `Agent`）和测试章节，并写明 BREAKING 迁移方式；更新 `AGENTS.md` 中 `TurnStep`/`ModelOutputEffect` 所属位置和 `AgentLoop` 的描述；验证文档中已无 `TurnMachine`、`ModelOutputEffect`、`ThreadBuilder::agent(` 的残留（`grep` 为空）
+- [x] 4.1 更新 `docs/architecture.md`：Codex 映射表、turn/agent 章节（`Agent` 策略与 `AgentLoop` 驱动器的职责、驱动器不变量）、时序图参与者（`TurnMachine` 改为 `Agent`）和测试章节，并写明 BREAKING 迁移方式；更新 `AGENTS.md` 中 `TurnStep`/`ModelOutputEffect` 所属位置和 `AgentLoop` 的描述；验证文档中已无 `TurnMachine`、`ModelOutputEffect`、`SessionBuilder::agent(` 的残留（`grep` 为空）
 - [x] 4.2 运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`，全部通过；运行 `cargo run -p tapestry-core --example minimal_turn`，输出正常
 
 ## Workflow follow-up

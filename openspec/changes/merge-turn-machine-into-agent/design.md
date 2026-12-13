@@ -5,7 +5,7 @@
 当前实现分成三层：
 
 ```
-thread worker ──▶ Arc<dyn Agent>::forward(&mut Recorder, ...)   async，带 IO，唯一实现是 AgentLoop
+session worker ──▶ Arc<dyn Agent>::forward(&mut Recorder, ...)   async，带 IO，唯一实现是 AgentLoop
                      └─ AgentLoop：stream_model / run_tool / middleware / record
                           └─ TurnMachine：next_step / on_model_output / on_tool_results，纯同步
 ```
@@ -22,7 +22,7 @@ thread worker ──▶ Arc<dyn Agent>::forward(&mut Recorder, ...)   async，�
 
 - `Agent` 改为唯一的回合策略抽象，直接替代 `TurnMachine`。它是纯同步的，看不到 IO 和 `Recorder`。
 - `AgentLoop` 改为唯一的驱动器，负责全部事件记录、迭代编号、工具配对和不变量校验。
-- 默认策略下，现有 `agent_loop.rs` 和 `thread.rs` 的行为测试不改断言即可通过。
+- 默认策略下，现有 `agent_loop.rs` 和 `session.rs` 的行为测试不改断言即可通过。
 
 **Non-Goals:**
 
@@ -49,11 +49,11 @@ pub trait Agent: Send {
     fn on_tool_results(&mut self, results: &[ToolResult]) -> Result<(), CoreError>;
 }
 
-pub type AgentFactory = Arc<dyn Fn(&ThreadConfig) -> Box<dyn Agent> + Send + Sync>;
+pub type AgentFactory = Arc<dyn Fn(&SessionConfig) -> Box<dyn Agent> + Send + Sync>;
 ```
 
 - 理由：`TurnMachine` 本来就是每个回合 `new` 一次、用 `&mut self` 推进状态。如果把状态显式放进 trait，最接近“合并”的形式就是让 `Agent` 本身作为每个回合的状态对象，跨回合共享的只有工厂闭包。只要求 `Send`，不要求 `Sync`，因为它只在单个回合的 future 内使用。
-- 备选一：`Agent` 使用关联类型 `type Turn` 加 `begin_turn`。这样做无法作为 `dyn` 使用，线程侧必须泛型化，因此不采用。
+- 备选一：`Agent` 使用关联类型 `type Turn` 加 `begin_turn`。这样做无法作为 `dyn` 使用，会话侧必须泛型化，因此不采用。
 - 备选二：`Agent` 本身是工厂，再另外定义 `AgentTurn` trait。这样还是两个 trait，没有达到合并目的，因此不采用。
 
 ### D2：驱动器持有迭代编号，`TurnStep` 不再携带 `iteration`
@@ -97,7 +97,7 @@ loop {
 
 默认 `ReactAgent` 最多发起 `max_tool_iterations + 1` 次模型调用（最后一次是强制收尾），所以这个上限对默认行为没有影响。自定义策略超出上限时返回 `Internal` 错误，而不是驱动器替策略收尾，因为驱动器不知道正确的结束原因。
 
-- 备选：新增独立配置 `max_model_calls`。这会增加 `ThreadSettings` 字段并改动协议，目前没有需求，因此不采用。
+- 备选：新增独立配置 `max_model_calls`。这会增加 `SessionSettings` 字段并改动协议，目前没有需求，因此不采用。
 
 ### D6：`ReactAgent` 是 `TurnMachine` 的直接迁移
 
@@ -108,11 +108,11 @@ loop {
 - `on_tool_results` 只做状态转移，配对由驱动器保证，原来的 ID 校验移到驱动器的保序子序列校验中。
 - 原 `turn.rs` 中的纯同步单测随之迁移。删除 `turn.rs`，`TurnStep` 移入 `agent_trait.rs` 并去掉 serde，`lib.rs` 继续在根部导出 `TurnStep`。
 
-### D7：`AgentLoop` 和线程装配方式
+### D7：`AgentLoop` 和会话装配方式
 
 - `AgentLoop` 新增字段 `agent_factory: AgentFactory`，默认值为 `|c| Box::new(ReactAgent::new(c.max_tool_iterations))`；新增 `with_agent_factory(f)`。`new`、`with_clock` 和中间件相关方法不变。
 - `AgentLoop::forward` 保持签名，变成固有方法，不再实现 `Agent`。
-- `ThreadBuilder::agent(Arc<dyn Agent>)` 替换为 `ThreadBuilder::agent_loop(AgentLoop)`，线程侧持有 `Arc<AgentLoop>`，`process_submission` 接收 `&AgentLoop`。
+- `SessionBuilder::agent(Arc<dyn Agent>)` 替换为 `SessionBuilder::agent_loop(AgentLoop)`，会话侧持有 `Arc<AgentLoop>`，`process_submission` 接收 `&AgentLoop`。
 - 备选：保留一个异步 `Agent::forward` trait 作为“整回合”逃生口。这会重新引入可以绕过事件契约的入口，与本变更的目标冲突，因此不采用。
 
 ## Risks / Trade-offs
@@ -120,8 +120,8 @@ loop {
 - [`Agent` 名称语义改变，下游 `impl Agent` 会编译失败] → 仓库内没有其他实现；在 proposal 中标记为 **BREAKING**，并在 `docs/architecture.md` 中写明迁移方式：整回合逻辑改写为策略，或通过 middleware 实现。
 - [失去非 ReAct 形态的扩展能力] → 这是选择方案 B 时有意接受的代价。以后确有需要时，可以在驱动器之上新增独立入口，而不是恢复 `Agent::forward`。
 - [硬上限复用 `max_tool_iterations` 会限制“强制再跑一轮”类策略] → 上限可以通过设置调大；需要时再拆出独立配置。
-- [策略在 `on_*` 中返回错误时会中断回合] → 与模型错误路径一致，由线程边界记录 `Error`，history 投影负责修复悬空调用。
+- [策略在 `on_*` 中返回错误时会中断回合] → 与模型错误路径一致，由会话边界记录 `Error`，history 投影负责修复悬空调用。
 
 ## Migration Plan
 
-单次提交完成：迁移 `ReactAgent`、改写驱动器、更新线程装配、更新导出与文档。回滚时直接回退该提交，不涉及数据迁移，事件格式不变。
+单次提交完成：迁移 `ReactAgent`、改写驱动器、更新会话装配、更新导出与文档。回滚时直接回退该提交，不涉及数据迁移，事件格式不变。

@@ -1,6 +1,6 @@
 [package]
 name = "tapestry-core"
-description = "Tapestry agent core: thread lifecycle, agent loop, model interaction"
+description = "Tapestry agent core: session lifecycle, agent loop, model interaction"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

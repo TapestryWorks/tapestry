@@ -6,7 +6,7 @@
 ## Requirements
 
 ### Requirement: 默认只输出工具调用、工具结果和助手消息
-命令行 adapter SHALL 按 `log_position` 顺序逐条处理同一线程的事件。默认配置下，`ToolCallBegin`（工具调用）、`ToolCallEnd`（工具结果）、带非空文本内容的 `AssistantMessage`（助手消息）SHALL 各产生一条输出；内容为空或仅含工具调用的助手消息以及其他所有事件（包括 `AssistantMessageDelta`、生命周期、会话、模型、上下文、用量、诊断事件）MUST 不产生输出。
+命令行 adapter SHALL 按 `log_position` 顺序逐条处理同一会话的事件。默认配置下，`ToolCallBegin`（工具调用）、`ToolCallEnd`（工具结果）、带非空文本内容的 `AssistantMessage`（助手消息）SHALL 各产生一条输出；内容为空或仅含工具调用的助手消息以及其他所有事件（包括 `AssistantMessageDelta`、生命周期、会话、模型、上下文、用量、诊断事件）MUST 不产生输出。
 
 #### Scenario: 流式文本回合只保留最终助手消息
 - **WHEN** 默认配置的 adapter 依次处理 `TurnStarted`、`AssistantMessageStart`、两条 `AssistantMessageDelta`、`AssistantMessage`、`TokenCount`、`TurnComplete`

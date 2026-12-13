@@ -21,7 +21,7 @@ use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tapestry_core::{AgentEngine, EventStore, InMemoryEventStore};
-use tapestry_protocol::{Command, ThreadId, ThreadSettings, TurnId};
+use tapestry_protocol::{Command, SessionId, SessionSettings, TurnId};
 use url::Url;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -35,7 +35,7 @@ pub enum Protocol {
 #[derive(Clone)]
 pub struct ServerConfig {
     pub protocols: Vec<Protocol>,
-    pub settings: ThreadSettings,
+    pub settings: SessionSettings,
     /// Externally reachable server root used in the A2A Agent Card.
     pub base_url: Url,
 }
@@ -59,8 +59,8 @@ struct ServerState {
     require_principal: bool,
 }
 
-/// Build an Axum router hosting the selected protocols, driving every thread
-/// through `engine`'s shared resource pool (no per-thread profile).
+/// Build an Axum router hosting the selected protocols, driving every session
+/// through `engine`'s shared resource pool (no per-session profile).
 pub fn router(config: ServerConfig, engine: Arc<AgentEngine>) -> Router {
     router_with_store(config, engine, Arc::new(InMemoryEventStore::new()))
 }
@@ -101,7 +101,7 @@ pub fn router_with_agent_store(
 
 #[derive(Deserialize)]
 struct NativeRequest {
-    session_id: Option<ThreadId>,
+    session_id: Option<SessionId>,
     task_id: Option<TurnId>,
     #[serde(flatten)]
     command: Command,

@@ -11,7 +11,7 @@ This repository contains the first-version agent kernel inspired by [OpenAI Code
 | Crate | Description |
 |-------|-------------|
 | [`tapestry-protocol`](crates/tapestry-protocol) | SQ/EQ protocol types (`Submission`, `Command`, `Event`, `EventMsg`) |
-| [`tapestry-core`](crates/tapestry-core) | Thread lifecycle, agent loop, model + tool interfaces |
+| [`tapestry-core`](crates/tapestry-core) | Session lifecycle, agent loop, model + tool interfaces |
 | [`tapestry-adapter-agui`](crates/tapestry-adapter-agui) | Tapestry event stream to AG-UI 1.0 events |
 | [`tapestry-adapter-a2a`](crates/tapestry-adapter-a2a) | Tapestry event stream to A2A 1.0 streaming responses |
 | [`tapestry-cli`](crates/tapestry-cli) | Run an agent in the terminal with single-turn or interactive input |
@@ -162,7 +162,7 @@ diagnostic on stderr.
 ### Continue a conversation with memory compression
 
 Use `--interactive` (or `-i`) to send one question per line to the same
-thread. Press Ctrl-D or close stdin to end the session. An optional `-p`
+session. Press Ctrl-D or close stdin to end the session. An optional `-p`
 supplies the first question. A failed turn prints its error to stderr and the
 session continues accepting questions.
 
@@ -186,9 +186,9 @@ from this history budget.
   and uses any remaining room to retain the previous summary.
 
 Compression is opt-in. For library callers, configure
-`ThreadSettings::memory_compression` in `Command::UpdateSettings` and submit
-each `StartTurn` to the same `ThreadHandle`. Compaction checkpoints are
-persisted in the event log, so `ThreadBuilder::resume` restores the last model
+`SessionSettings::memory_compression` in `Command::UpdateSettings` and submit
+each `StartTurn` to the same `SessionHandle`. Compaction checkpoints are
+persisted in the event log, so `SessionBuilder::resume` restores the last model
 window. Submit settings again after resuming to apply the policy to new turns.
 
 ### Automatically extract personal memory
@@ -203,18 +203,18 @@ example, “Please use British English from now on” can create a reply-languag
 preference. A later correction updates the same memory key. The next reply can
 use the updated memory, including after history compaction.
 
-Enable it in the Rust API with `ThreadSettings { personal_memory: Some(true),
+Enable it in the Rust API with `SessionSettings { personal_memory: Some(true),
 ..Default::default() }` in `Command::UpdateSettings`. The feature is off by
 default. Each eligible turn makes one extra request to the configured,
 tool-capable model. New memory values are verbatim excerpts from the user
 message. The default formatter includes up to 4 KiB of personal-memory text
 per conversation request, independently of the history compression budget.
 
-Memory belongs to one thread and speaker name. To recover it after a process
-restart, use a durable `EventStore`, resume the same thread, and reapply the
+Memory belongs to one session and speaker name. To recover it after a process
+restart, use a durable `EventStore`, resume the same session, and reapply the
 setting. The interactive CLI uses the default in-memory store. The HTTP server
-creates a fresh thread per request, so cross-turn personal memory is available
-through the interactive CLI and the Rust thread API.
+creates a fresh session per request, so cross-turn personal memory is available
+through the interactive CLI and the Rust session API.
 
 ### Load Agent Skills
 
@@ -268,16 +268,16 @@ for the `SKILL.md` format.
 process-level resource pool holding one LLM, a tool registry (including
 connected MCP servers), a skill collection, named agent implementations
 (`"react"` by default) and a hot-reloadable `EngineConfig` (global defaults,
-a tool allow/deny list, and named `AgentProfile`s). Threads created from the
+a tool allow/deny list, and named `AgentProfile`s). Sessions created from the
 same engine share its resources; `EngineConfig` can be swapped at runtime with
-`AgentEngine::update_config`, taking effect from each thread's next turn. See
+`AgentEngine::update_config`, taking effect from each session's next turn. See
 [`docs/architecture.md`](docs/architecture.md#agent-engine) for the full
 config-priority, tool-filtering and profile model.
 
 ```rust
 use std::sync::Arc;
 use tapestry_core::{AgentEngine, AgentProfile, EchoTool, EngineConfig, MockLlm};
-use tapestry_protocol::ThreadSettings;
+use tapestry_protocol::SessionSettings;
 
 async fn build_engine() -> Arc<AgentEngine> {
     AgentEngine::builder(Arc::new(MockLlm))
@@ -295,24 +295,24 @@ async fn build_engine() -> Arc<AgentEngine> {
         .expect("build agent engine")
 }
 
-async fn spawn_default_thread(engine: &Arc<AgentEngine>) {
+async fn spawn_default_session(engine: &Arc<AgentEngine>) {
     // `None` uses the engine's whole tool/skill pool and global defaults.
-    let (_thread, _handle) = engine
-        .thread_builder(None)
-        .expect("thread builder")
+    let (_session, _handle) = engine
+        .session_builder(None)
+        .expect("session builder")
         .spawn();
 }
 ```
 
 Named profiles (`EngineConfig.agents`) narrow the shared pool and override
-settings per agent; select one with `engine.thread_builder(Some("name"))`,
+settings per agent; select one with `engine.session_builder(Some("name"))`,
 which fails immediately if that profile doesn't exist. Run
 `cargo run -p tapestry-core --example minimal_turn` for a complete,
-runnable version of this example, including configuring the thread and
+runnable version of this example, including configuring the session and
 reading its event log.
 
-`AgentEngine` is the only turn driver. `TapestryThread::spawn(model, tools)`/
-`TapestryThread::builder` remain as shortcuts for a minimal engine over that
+`AgentEngine` is the only turn driver. `TapestrySession::spawn(model, tools)`/
+`TapestrySession::builder` remain as shortcuts for a minimal engine over that
 model and `Tools` (default config, `"react"`, no skills, middleware or
 MCP). Skills, history recall (`with_history_recall`), tracing
 (`trace_reporter`), middleware (`middleware(s)`) and custom agent
@@ -323,7 +323,7 @@ implementations (`agent_kind`) are configured on `AgentEngineBuilder`;
 
 Register each MCP server either with an `AgentEngineBuilder` (recommended,
 connected during `AgentEngineBuilder::build`) or directly on a `Tools`
-with `connect_mcp` for the `TapestryThread::builder(model, tools)` shortcut. Use a
+with `connect_mcp` for the `TapestrySession::builder(model, tools)` shortcut. Use a
 distinct name for each server.
 
 ```rust
@@ -439,7 +439,7 @@ fn build_model() -> Result<OpenAiChatModel, CoreError> {
 
 Direct model clients also construct `ModelRequest` with `events: Vec<Event>`
 rather than a pre-projected `history`; each request owns a stable copy of the
-thread log up to the call:
+session log up to the call:
 
 ```rust
 use tapestry_protocol::{Event, ModelRequest};
@@ -461,35 +461,35 @@ cargo run -p tapestry-core --example genai_multi_provider
 ```
 
 Minimal programmatic usage with the lower-level, fixed-configuration
-`TapestryThread::spawn` path (see
+`TapestrySession::spawn` path (see
 [Build an agent with `AgentEngine`](#build-an-agent-with-agentengine) above
 for the recommended, resource-pool path):
 
 ```rust
 use std::sync::Arc;
-use tapestry_core::{EchoTool, MockLlm, TapestryThread, Tools};
-use tapestry_protocol::{Command, EventMsg, ThreadSettings};
+use tapestry_core::{EchoTool, MockLlm, TapestrySession, Tools};
+use tapestry_protocol::{Command, EventMsg, SessionSettings};
 
 #[tokio::main]
 async fn main() {
     let mut tools = Tools::new();
     tools.register(Arc::new(EchoTool));
 
-    let (_thread, handle) = TapestryThread::spawn(
+    let (_session, handle) = TapestrySession::spawn(
         Arc::new(MockLlm),
         Arc::new(tools),
     );
 
     let config_id = handle
         .submit(Command::UpdateSettings {
-            settings: ThreadSettings {
+            settings: SessionSettings {
                 model: Some("mock-model".into()),
                 ..Default::default()
             },
         })
         .await
         .unwrap();
-    // Read the thread's event log from the beginning.
+    // Read the session's event log from the beginning.
     let mut events = handle.subscribe(0).await.unwrap();
     events.collect_events_for(config_id).await.unwrap();
 
@@ -522,15 +522,15 @@ events without a task-level mapping.
 use std::error::Error;
 
 use tapestry_adapter_agui::AguiAdapter;
-use tapestry_core::ThreadHandle;
+use tapestry_core::SessionHandle;
 use tapestry_protocol::{EventAdapter, EventFilter, SubmissionId};
 
 async fn consume(
-    thread_handle: &ThreadHandle,
+    session_handle: &SessionHandle,
     turn_id: SubmissionId,
 ) -> Result<(), Box<dyn Error>> {
     let mut adapter = AguiAdapter::new(EventFilter::none());
-    let mut events = thread_handle.subscribe(0).await?;
+    let mut events = session_handle.subscribe(0).await?;
     for event in events.collect_events_for(turn_id).await? {
         for output in adapter.adapt(&event) {
             println!("{}", serde_json::to_string(&output)?);
@@ -606,7 +606,7 @@ the direct child, but does not guarantee termination of descendant processes.
 ## Agent trace export
 
 With tracing enabled, Tapestry exports one OpenTelemetry trace per agent turn.
-The root span contains the thread, turn and submission IDs, finish reason and
+The root span contains the session, turn and submission IDs, finish reason and
 total token count when available. Each model request and tool call gets a
 child span with its duration and outcome. The zero-based
 `tapestry.iteration` attribute associates tool calls with their model request.
@@ -631,8 +631,8 @@ for loopback endpoints and unauthenticated MLflow.
 
 Library users can build destinations with `TraceDestination::langfuse` and
 `TraceDestination::mlflow`, create a `TraceReporter`, and install it with
-`ThreadBuilder::trace_reporter` (legacy path) or `AgentEngineBuilder::trace_reporter`
-(recommended, for threads created through an `AgentEngine`). Exports run in the
+`SessionBuilder::trace_reporter` (legacy path) or `AgentEngineBuilder::trace_reporter`
+(recommended, for sessions created through an `AgentEngine`). Exports run in the
 background with an independent concurrency limit per destination. Request
 failures and capacity drops emit `tracing` warnings while the agent continues.
 The CLI waits for pending exports on exit. Library users can call

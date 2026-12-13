@@ -23,12 +23,12 @@ impl Submission {
     }
 }
 
-/// Client-to-agent commands: intents that the thread may reject.
+/// Client-to-agent commands: intents that the session may reject.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
-    /// Apply partial thread settings. The first one configures the thread.
-    UpdateSettings { settings: ThreadSettings },
+    /// Apply partial session settings. The first one configures the session.
+    UpdateSettings { settings: SessionSettings },
     /// Start processing user input for a turn.
     StartTurn {
         content: String,
@@ -38,11 +38,11 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<TurnId>,
     },
-    /// Abort the in-flight turn without shutting down the thread.
+    /// Abort the in-flight turn without shutting down the session.
     Interrupt,
 }
 
-/// Strategy for reducing a thread's retained conversation history.
+/// Strategy for reducing a session's retained conversation history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryCompressionMode {
@@ -66,9 +66,9 @@ impl MemoryCompression {
     }
 }
 
-/// Mutable thread/session settings applied via [`Command::UpdateSettings`].
+/// Mutable session/session settings applied via [`Command::UpdateSettings`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct ThreadSettings {
+pub struct SessionSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,13 +77,13 @@ pub struct ThreadSettings {
     pub max_tool_iterations: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
-    /// Inject date/time-zone context into history; threads treat `None` as enabled.
+    /// Inject date/time-zone context into history; sessions treat `None` as enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_time_context: Option<bool>,
     /// Enable or update the retained-history policy. Omission leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_compression: Option<MemoryCompression>,
-    /// Automatically extract and use personal memories for this thread.
+    /// Automatically extract and use personal memories for this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal_memory: Option<bool>,
 }
@@ -95,7 +95,7 @@ mod tests {
     fn commands() -> [Command; 3] {
         [
             Command::UpdateSettings {
-                settings: ThreadSettings {
+                settings: SessionSettings {
                     model: Some("mock-model".into()),
                     system_prompt: Some("You are helpful.".into()),
                     ..Default::default()
@@ -134,7 +134,7 @@ mod tests {
     fn removed_commands_do_not_parse() {
         for json in [
             r#"{"type":"configure","model":"m"}"#,
-            r#"{"type":"thread_settings","settings":{}}"#,
+            r#"{"type":"session_settings","settings":{}}"#,
         ] {
             assert!(serde_json::from_str::<Command>(json).is_err());
             let submission = format!(r#"{{"id":"{}","command":{json}}}"#, SubmissionId::new());
@@ -163,41 +163,41 @@ mod tests {
     }
 
     #[test]
-    fn personal_memory_is_an_optional_thread_setting() {
-        let settings: ThreadSettings =
+    fn personal_memory_is_an_optional_session_setting() {
+        let settings: SessionSettings =
             serde_json::from_str(r#"{"personal_memory":false}"#).unwrap();
         assert_eq!(settings.personal_memory, Some(false));
         assert_eq!(
             serde_json::to_string(&settings).unwrap(),
             r#"{"personal_memory":false}"#
         );
-        assert_eq!(ThreadSettings::default().personal_memory, None);
+        assert_eq!(SessionSettings::default().personal_memory, None);
     }
 
     #[test]
-    fn thread_settings_agent_name_optional() {
-        let s = ThreadSettings::default();
+    fn session_settings_agent_name_optional() {
+        let s = SessionSettings::default();
         assert_eq!(serde_json::to_string(&s).unwrap(), "{}");
-        let s: ThreadSettings = serde_json::from_str(r#"{"agent_name":"planner"}"#).unwrap();
+        let s: SessionSettings = serde_json::from_str(r#"{"agent_name":"planner"}"#).unwrap();
         assert_eq!(s.agent_name.as_deref(), Some("planner"));
         assert!(s.model.is_none());
     }
 
     #[test]
-    fn thread_settings_include_time_context_roundtrip() {
-        let s = ThreadSettings {
+    fn session_settings_include_time_context_roundtrip() {
+        let s = SessionSettings {
             include_time_context: Some(false),
             ..Default::default()
         };
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(json, r#"{"include_time_context":false}"#);
-        let decoded: ThreadSettings = serde_json::from_str(&json).unwrap();
+        let decoded: SessionSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(s, decoded);
     }
 
     #[test]
-    fn thread_settings_without_include_time_context_parses_to_none() {
-        let s: ThreadSettings = serde_json::from_str(r#"{"model":"m"}"#).unwrap();
+    fn session_settings_without_include_time_context_parses_to_none() {
+        let s: SessionSettings = serde_json::from_str(r#"{"model":"m"}"#).unwrap();
         assert!(s.include_time_context.is_none());
     }
 
@@ -207,7 +207,7 @@ mod tests {
             (MemoryCompressionMode::Truncate, "truncate"),
             (MemoryCompressionMode::Llm, "llm"),
         ] {
-            let settings = ThreadSettings {
+            let settings = SessionSettings {
                 memory_compression: Some(MemoryCompression {
                     mode,
                     trigger_bytes: 500,
@@ -218,7 +218,7 @@ mod tests {
             let value = serde_json::to_value(&settings).unwrap();
             assert_eq!(value["memory_compression"]["mode"], name);
             assert_eq!(
-                serde_json::from_value::<ThreadSettings>(value).unwrap(),
+                serde_json::from_value::<SessionSettings>(value).unwrap(),
                 settings
             );
         }
@@ -229,6 +229,6 @@ mod tests {
         let id = crate::common::TurnId::new();
         let same: crate::TurnId = id;
         assert_eq!(id, same);
-        let _ = crate::common::ids::ThreadId::new();
+        let _ = crate::common::ids::SessionId::new();
     }
 }

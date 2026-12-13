@@ -8,7 +8,7 @@
 
 ## 2. 迁移调用方
 
-- [x] 2.1 将 `agent/**`、`thread.rs`、`memory.rs`、`telemetry.rs`、`mcp.rs` 及其测试中的 `ModelClient`/`ChatModel` 全部替换为 `Llm`，`cargo test -p tapestry-core` 通过
+- [x] 2.1 将 `agent/**`、`session.rs`、`memory.rs`、`telemetry.rs`、`mcp.rs` 及其测试中的 `ModelClient`/`ChatModel` 全部替换为 `Llm`，`cargo test -p tapestry-core` 通过
 - [x] 2.2 更新 `lib.rs` 的 re-export：删除 `ChatModel`、`ResponseModel`、`ModelClient`、`MockModelClient`、`MockChatModel`、`MockResponseModel`，导出 `Llm`、`MockLlm`，并改写 `compatibility_tests`，`cargo test -p tapestry-core compatibility_tests` 通过
 - [x] 2.3 迁移 `examples/minimal_turn.rs`、`tests/history_boundaries.rs`、tapestry-cli、tapestry-server、两个 adapter 的集成测试，`cargo run -p tapestry-core --example minimal_turn` 和 `cargo test --workspace` 通过
 

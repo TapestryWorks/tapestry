@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: 协议类型由协议 crate 唯一维护
-凡是在两个组件之间传递的数据契约，都 SHALL 只在协议 crate 中定义。这些组件包括客户端与线程、驱动器与模型客户端、驱动器与工具，以及会话 history。核心 crate MUST NOT 再定义与之语义重复的数据类型，只能通过重导出提供它们。驱动器与回合状态机之间的内部消息只在核心 crate 内部使用，不属于数据契约，SHALL 由核心 crate 定义。
+凡是在两个组件之间传递的数据契约，都 SHALL 只在协议 crate 中定义。这些组件包括客户端与会话、驱动器与模型客户端、驱动器与工具，以及会话 history。核心 crate MUST NOT 再定义与之语义重复的数据类型，只能通过重导出提供它们。驱动器与回合状态机之间的内部消息只在核心 crate 内部使用，不属于数据契约，SHALL 由核心 crate 定义。
 
 #### Scenario: 核心 crate 不重复定义协议类型
 - **WHEN** 审查核心 crate 的公开 API
@@ -21,7 +21,7 @@
 - **THEN** 可以使用任一层的公开类型，无需了解其所在模块
 
 #### Scenario: ID 类型属于公共层
-- **WHEN** 下游代码通过公共层模块路径导入提交 ID、回合 ID、线程 ID 或工具调用 ID
+- **WHEN** 下游代码通过公共层模块路径导入提交 ID、回合 ID、会话 ID 或工具调用 ID
 - **THEN** 导入成功，且这些类型与 crate 根部重导出的类型相同
 
 ### Requirement: 协议层之间的依赖方向

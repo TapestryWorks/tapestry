@@ -8,7 +8,7 @@
 
 ## 2. 会话投影与 formatter
 
-- [x] 2.1 将 `HistoryProjection` 改名为 `ConversationProjection`，`history()` 改为 `messages()`；`Recorder::history()` 改为 `messages()`，同步更新 `projection.rs` re-export、`lib.rs`，以及 `thread.rs`、`agent_loop.rs` 等调用方。验证：`cargo check --workspace` 通过
+- [x] 2.1 将 `HistoryProjection` 改名为 `ConversationProjection`，`history()` 改为 `messages()`；`Recorder::history()` 改为 `messages()`，同步更新 `projection.rs` re-export、`lib.rs`，以及 `session.rs`、`agent_loop.rs` 等调用方。验证：`cargo check --workspace` 通过
 - [x] 2.2 投影把有效提醒单独存放在 `reminders` 中：遇到 `ModelRequestCompleted` 和 `TurnStarted` 时清空，`messages()` 把提醒追加在末尾；简化 `fill_missing_tool_results`，直接在 `items` 末尾追加补全结果。新增单元测试，覆盖 spec 中的场景：工具结果前写入仍送达、请求完成后被消费、空输出也被消费、多条提醒的顺序、跨回合失效、工具执行期间写入、补全结果之后才是提醒，以及增量 `apply` 与 `fold` 结果相等。验证：`cargo test -p tapestry-core formatter::` 通过
 - [x] 2.3 删除默认 `Formatter` 中的位置过滤，`events_to_history_items` 改名为 `events_to_items`；替换基于旧过滤规则的测试（例如 `tail 1`/`tail 2`、`old` 系列），并更新 `openai_formatter.rs`、genai `mapping.rs`、mock 模型中的相关测试。验证：`cargo test -p tapestry-core formatter:: model::` 通过
 
@@ -18,7 +18,7 @@
 - [x] 3.2 修改 `Middleware` 签名：`before_model(&HookCtx, &[Event])`，`after_model(&HookCtx, &ModelResponse)`；更新 trait 文档注释。验证：`cargo check --workspace` 通过
 - [x] 3.3 删除 `Agent::prepare_request` 和 `validate_model_request`，按 design 第 4 节展开 `reasoning_with_hooks`：先记录 `ModelRequestStarted`，再 flush、读取快照、执行 `before_model`、再次 flush 并追加到快照，然后调用 `reasoning`，最后执行 `after_model`。验证：用捕获请求的测试断言 `before_model` 写入的提醒出现在本次快照中且只出现一次
 - [x] 3.4 删除 `TurnStep::CallModel.reminder`。默认调度在 `initial_step` 和 `CallTool` 分支预算耗尽时改为 `ctx.remind(ToolLimitReached)`；按 design 第 3 节在 `after_model`（助手消息事件之后）、`before_tool`（`ToolCallBegin` 之前）、`after_tool`（`ToolCallEnd` 之后）、`after_step`、`before_turn` 和 `after_turn`（`TokenCount` 之前）设置 flush 点。验证：新增测试断言提醒事件不出现在 Start/Delta/`AssistantMessage` 之间或 `ToolCallBegin`/`ToolCallEnd` 之间，且 `max_tool_iterations` 为 0 和超限收尾的请求都以 `tool_limit_reached` 结尾
-- [x] 3.5 迁移 `agent_loop.rs`、`thread.rs` 中的中间件测试：删除 `prompt_suffix`、`uppercase_response`、`ReenableTools` 等改写场景，改为测试只读观察、模型后钩子不能追加工具调用、多中间件按 a、b 顺序写入提醒、工具钩子提醒在下一次请求中送达、`after_step` 选择 `Done` 时提醒在 `TokenCount` 前记录、提醒记录失败时得到 `Error` 且没有 `TurnComplete`；修改断言“history 包含提醒”的旧测试。验证：`cargo test -p tapestry-core` 通过
+- [x] 3.5 迁移 `agent_loop.rs`、`session.rs` 中的中间件测试：删除 `prompt_suffix`、`uppercase_response`、`ReenableTools` 等改写场景，改为测试只读观察、模型后钩子不能追加工具调用、多中间件按 a、b 顺序写入提醒、工具钩子提醒在下一次请求中送达、`after_step` 选择 `Done` 时提醒在 `TokenCount` 前记录、提醒记录失败时得到 `Error` 且没有 `TurnComplete`；修改断言“history 包含提醒”的旧测试。验证：`cargo test -p tapestry-core` 通过
 
 ## 4. 文档
 

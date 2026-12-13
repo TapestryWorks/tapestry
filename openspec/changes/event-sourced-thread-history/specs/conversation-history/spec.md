@@ -3,11 +3,11 @@
 ## ADDED Requirements
 
 ### Requirement: history 是事件日志的投影
-会话 history SHALL 等于按 `log_position` 顺序对线程事件日志 fold 的结果：`UserMessage` 产生用户消息，`AssistantMessage` 产生助手消息，`ToolCallEnd` 产生工具结果，`EnvironmentContextUpdated` 产生环境上下文；其他事件，包括 `SystemReminder`，MUST NOT 产生持久 history 条目。线程 MUST NOT 绕过事件日志直接修改 history。
+会话 history SHALL 等于按 `log_position` 顺序对会话事件日志 fold 的结果：`UserMessage` 产生用户消息，`AssistantMessage` 产生助手消息，`ToolCallEnd` 产生工具结果，`EnvironmentContextUpdated` 产生环境上下文；其他事件，包括 `SystemReminder`，MUST NOT 产生持久 history 条目。会话 MUST NOT 绕过事件日志直接修改 history。
 
-#### Scenario: 投影与线程 history 一致
-- **WHEN** 线程执行若干回合（包括工具调用和时间上下文注入）后，对其完整日志重新 fold
-- **THEN** 结果与线程用于下一次模型请求的 history 完全相等
+#### Scenario: 投影与会话 history 一致
+- **WHEN** 会话执行若干回合（包括工具调用和时间上下文注入）后，对其完整日志重新 fold
+- **THEN** 结果与会话用于下一次模型请求的 history 完全相等
 
 #### Scenario: 系统提醒不进入投影
 - **WHEN** 日志中包含 `SystemReminder` 事件
@@ -27,8 +27,8 @@
 ## MODIFIED Requirements
 
 ### Requirement: history 跨回合保留
-线程 SHALL 在会话内保存 history，后续回合的模型请求 MUST 能看到此前回合的用户消息、助手消息和工具结果。history 的保存期限与线程事件日志一致：只要日志仍在，从中恢复的线程也 MUST 能看到这些条目。
+会话 SHALL 保存 history，后续回合的模型请求 MUST 能看到此前回合的用户消息、助手消息和工具结果。history 的保存期限与会话事件日志一致：只要日志仍在，从中恢复的会话也 MUST 能看到这些条目。
 
 #### Scenario: 第二个回合可见第一个回合
-- **WHEN** 同一线程依次执行两个回合
+- **WHEN** 同一会话依次执行两个回合
 - **THEN** 第二个回合的第一次模型请求包含第一个回合的全部 history 条目，且顺序不变

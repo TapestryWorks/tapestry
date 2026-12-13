@@ -10,8 +10,8 @@
   - `EventCategory`：把每个 `EventMsg` 归入且只归入一个类别（会话、生命周期、消息、工具、模型、上下文、用量、诊断）。
   - `EventFilter`：按类别组合过滤事件。
   - `EventAdapter` trait：有状态地把 Tapestry 事件逐条转换为目标协议的输出（零到多条），并提供流结束时的收尾钩子。
-- 新增 crate `tapestry-adapter-agui`：把一个线程的事件转换为 AG-UI 1.0 事件。回合对应 run，助手消息对应 TEXT_MESSAGE_*，工具调用对应 TOOL_CALL_*，模型调用对应 STEP_*，其余事件可以按 `EventFilter` 选择性地作为 CUSTOM 输出。
-- 新增 crate `tapestry-adapter-a2a`：把一个线程的事件转换为 A2A 1.0 的流式响应。回合对应 task，助手文本对应 artifact（增量追加，最终以完整文本覆盖），回合结束对应终态状态更新（completed、canceled 或 failed；A2A 1.0 没有 final 标记）。
+- 新增 crate `tapestry-adapter-agui`：把一个会话的事件转换为 AG-UI 1.0 事件。回合对应 run，助手消息对应 TEXT_MESSAGE_*，工具调用对应 TOOL_CALL_*，模型调用对应 STEP_*，其余事件可以按 `EventFilter` 选择性地作为 CUSTOM 输出。
+- 新增 crate `tapestry-adapter-a2a`：把一个会话的事件转换为 A2A 1.0 的流式响应。回合对应 task，助手文本对应 artifact（增量追加，最终以完整文本覆盖），回合结束对应终态状态更新（completed、canceled 或 failed；A2A 1.0 没有 final 标记）。
 - 两个 adapter crate 只依赖 `tapestry-protocol`（以及 serde/serde_json），协议线类型在各自的 crate 内自行定义，不引入第三方协议 SDK。
 - 范围只包括出站方向（事件 → 协议输出），不包括入站请求到 `Command` 的转换，也不包括 HTTP/SSE/JSON-RPC 传输层。
 

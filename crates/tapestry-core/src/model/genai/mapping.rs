@@ -137,14 +137,14 @@ mod tests {
     };
     use tapestry_protocol::{
         AssistantMessageEvent, ConversationItem, EnvironmentContext,
-        EnvironmentContextUpdatedEvent, Event, EventMsg, MessageId, ModelRequest, SubmissionId,
-        SystemReminder, SystemReminderEvent, ThreadId, ToolCallEndEvent, ToolResult, ToolSpec,
+        EnvironmentContextUpdatedEvent, Event, EventMsg, MessageId, ModelRequest, SessionId,
+        SubmissionId, SystemReminder, SystemReminderEvent, ToolCallEndEvent, ToolResult, ToolSpec,
         TurnId, UserMessageEvent,
     };
 
     fn request(items: Vec<ConversationItem>, tools: Vec<ToolSpec>) -> ModelRequest {
         let submission_id = SubmissionId::new();
-        let thread_id = ThreadId::new();
+        let session_id = SessionId::new();
         let turn_id = TurnId::new();
         let events = items
             .into_iter()
@@ -180,7 +180,7 @@ mod tests {
                 Event {
                     id: submission_id,
                     log_position: index as u64 + 1,
-                    thread_id,
+                    session_id,
                     turn_id: Some(turn_id),
                     timestamp_ms: index as u64,
                     msg,
