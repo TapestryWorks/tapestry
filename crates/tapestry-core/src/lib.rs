@@ -5,7 +5,6 @@
 pub mod agent;
 pub mod builtin_tools;
 pub mod clock;
-pub mod config;
 pub mod context;
 pub mod engine;
 pub mod error;
@@ -26,13 +25,13 @@ pub mod telemetry;
 pub mod thread;
 pub mod tool;
 
+pub use agent::AgentConfig;
 pub use agent::{
     Agent, AgentFactory, ReactAgent, ReasoningOutput, StepOutput, StreamedMessage, TurnContext,
     TurnOutcome, TurnStep,
 };
 pub use builtin_tools::{BuiltinToolsConfig, ReadFileTool, ShellTool, WriteFileTool};
 pub use clock::{Clock, ClockError, ClockReading, FixedClock, SystemClock};
-pub use config::ThreadConfig;
 pub use engine::{
     AgentEngine, AgentEngineBuilder, AgentProfile, EngineConfig, SkillFilter, ToolFilter,
     TurnResources, FRAMEWORK_TOOL_NAMES, REACT_AGENT_KIND,

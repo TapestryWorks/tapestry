@@ -5,8 +5,8 @@ use tapestry_protocol::{
     Event, ModelResponse, SystemReminder, ThreadId, ToolCall, ToolResult, TurnId,
 };
 
+use crate::agent::AgentConfig;
 use crate::agent::{StepOutput, TurnStep};
-use crate::config::ThreadConfig;
 use crate::error::CoreError;
 use crate::reminder::ReminderQueue;
 
@@ -23,7 +23,7 @@ pub struct HookCtx<'a> {
     pub turn_id: TurnId,
     /// Present for model and tool hooks; absent for turn hooks.
     pub iteration: Option<u32>,
-    pub config: &'a ThreadConfig,
+    pub config: &'a AgentConfig,
     reminders: Arc<ReminderQueue>,
     auxiliary_model_call: Option<AuxiliaryModelCall>,
 }
@@ -34,7 +34,7 @@ impl<'a> HookCtx<'a> {
         thread_id: ThreadId,
         turn_id: TurnId,
         iteration: Option<u32>,
-        config: &'a ThreadConfig,
+        config: &'a AgentConfig,
     ) -> Self {
         Self::with_queue(
             thread_id,
@@ -49,7 +49,7 @@ impl<'a> HookCtx<'a> {
         thread_id: ThreadId,
         turn_id: TurnId,
         iteration: Option<u32>,
-        config: &'a ThreadConfig,
+        config: &'a AgentConfig,
         reminders: Arc<ReminderQueue>,
     ) -> Self {
         Self {
@@ -203,7 +203,7 @@ mod tests {
 
     #[tokio::test]
     async fn unimplemented_hooks_are_noops() {
-        let config = ThreadConfig::default();
+        let config = AgentConfig::default();
         let ctx = HookCtx::new(ThreadId::new(), TurnId::new(), Some(0), &config);
         let response = ModelResponse {
             content: Some("hello".into()),
@@ -234,7 +234,7 @@ mod tests {
 
     #[tokio::test]
     async fn hooks_queue_reminders_in_order() {
-        let config = ThreadConfig::default();
+        let config = AgentConfig::default();
         let ctx = HookCtx::new(ThreadId::new(), TurnId::new(), Some(0), &config);
         Reminding.before_model(&ctx, &[]).await.unwrap();
         assert_eq!(
@@ -246,7 +246,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_after_step_implementation_is_sufficient() {
-        let config = ThreadConfig::default();
+        let config = AgentConfig::default();
         let ctx = HookCtx::new(ThreadId::new(), TurnId::new(), Some(0), &config);
         let middleware = StepHook;
         let mut next = TurnStep::CallModel { allow_tools: true };

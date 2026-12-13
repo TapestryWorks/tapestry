@@ -27,16 +27,36 @@ pub struct EngineConfig {
     pub agents: BTreeMap<String, AgentProfile>,
 }
 
-/// A named agent configuration: which agent implementation drives its turns,
-/// its turn settings, and the tool/skill filters it applies to the engine's
-/// shared resource pool. Every field is optional; an unset field falls back
-/// to [`EngineConfig::defaults`], then to built-in values.
+/// A named agent configuration, deserialized from a flat YAML map with two
+/// groups of fields:
+///
+/// - engine fields (`kind`, `tool_filters`, `skill_filters`): consumed by the
+///   engine to pick the agent implementation and filter its shared resource
+///   pool;
+/// - agent fields (everything else): partial [`crate::AgentConfig`] settings,
+///   handed over via [`AgentProfile::settings`] and applied with
+///   [`crate::AgentConfig::apply_settings`].
+///
+/// Every field is optional; an unset field falls back to
+/// [`EngineConfig::defaults`], then to built-in values.
 #[derive(Debug, Deserialize, Default, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentProfile {
+    // --- engine fields ---
     /// Name of a registered agent implementation; defaults to `"react"`.
     #[serde(default)]
     pub kind: Option<String>,
+    /// Merged with `EngineConfig::defaults.tool_filters`:
+    /// allow lists and deny lists are each unioned, deny wins,
+    /// and an empty combined allow list allows everything. To select nothing,
+    /// use `deny: ["*"]`.
+    #[serde(default)]
+    pub tool_filters: ToolFilter,
+    /// Same semantics as `tool_filters`, matched against skill names.
+    #[serde(default)]
+    pub skill_filters: SkillFilter,
+
+    // --- agent fields (partial `AgentConfig`) ---
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -51,19 +71,10 @@ pub struct AgentProfile {
     pub memory_compression: Option<MemoryCompression>,
     #[serde(default)]
     pub personal_memory: Option<bool>,
-    /// Merged with `EngineConfig::defaults.tool_filters`:
-    /// allow lists and deny lists are each unioned, deny wins,
-    /// and an empty combined allow list allows everything. To select nothing,
-    /// use `deny: ["*"]`.
-    #[serde(default)]
-    pub tool_filters: ToolFilter,
-    /// Same semantics as `tool_filters`, matched against skill names.
-    #[serde(default)]
-    pub skill_filters: SkillFilter,
 }
 
 impl AgentProfile {
-    /// The turn settings carried by this profile, as a partial update.
+    /// The agent fields of this profile, as a partial [`crate::AgentConfig`] update.
     pub(crate) fn settings(&self) -> ThreadSettings {
         ThreadSettings {
             model: self.model.clone(),

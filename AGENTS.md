@@ -70,7 +70,7 @@ Tapestry 是一个采用 Codex SQ/EQ 设计的异步智能体内核：
 - 新增 UUID 类型的 ID 时使用 `common/ids.rs` 中私有的 `id_type!` 模式，使其保持为透明 UUID newtype，并具备一致的创建、解析、显示、哈希和 serde 行为；`ToolCallId` 是字符串 newtype，不使用该宏。
 - `Event` 信封包含 `id`（`SubmissionId`）、`log_position`（由 store 分配，每个线程从 1 开始且连续）、`thread_id`、可选的 `turn_id`（只放在信封上，载荷中不重复）和 `timestamp_ms`。`ConversationItem` 除 `User`、`Assistant`、`ToolResult` 外，还有结构化条目 `EnvironmentContext`（每条为完整快照，最后一条是时间上下文基线）和 `SystemReminder`。`SystemReminder` 事件只携带提醒内容（无迭代序号），投影中只保留有效提醒：其后第一个 `ModelRequestCompleted` 消费它，`TurnStarted` 使未消费的提醒失效，有效提醒在 `messages()` 中始终位于末尾，默认 formatter 不做位置过滤。未完成回合的修复（为缺少结果的工具调用补 `failed` 结果）只在投影中进行，合成结果位于有效提醒之前，且不发补偿事件。模型请求使用从事件日志读取的不可变事件快照，发给模型的文本统一由 formatter/prompt 渲染，不要在条目里存渲染后的字符串。工具结果统一为 `ToolResult`，token 用量统一为 `TokenUsage`。
 - 新命令（`Command`）的分发逻辑放在 `thread::process_submission`；回合策略在 `Agent`，回合驱动放在 `AgentEngine`/`engine::turn`。所有事件都通过 `Recorder::record` 记录（先追加，成功后再投影）；追加失败为 `CoreError::EventStore`，会结束当前提交；提交通道关闭映射为 `CoreError::ChannelClosed`。
-- `ThreadSettings` 是局部更新：`ThreadConfig::apply_settings` 只更新值为 `Some` 的字段。第一次 `UpdateSettings` 会完成线程配置并发送 `SessionConfigured`；后续设置更新目前不会发送确认事件。
+- `ThreadSettings` 是局部更新：`AgentConfig::apply_settings` 只更新值为 `Some` 的字段。第一次 `UpdateSettings` 会完成线程配置并发送 `SessionConfigured`；后续设置更新目前不会发送确认事件。
 - `EventSubscription::collect_events_for` 会持续读取事件日志，直到收到匹配提交的终止事件（`TurnComplete`、`TurnAborted`、`Error` 或 `SessionConfigured`）。返回结果可能包含其他提交的中间事件，因此消费者必须使用 `Event.id` 进行关联。
 - 线程工作任务会在提交循环内等待 `AgentEngine::forward` 完成，因此操作是串行执行的。如果尚未修改取消机制，不要假设排队的 `Interrupt` 能与正在执行的回合并发运行。
 

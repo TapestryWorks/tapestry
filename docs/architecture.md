@@ -196,7 +196,7 @@ adapter -> event
 
 The standard path is `AgentEngine::forward` -> `Agent::forward_with_hooks` -> `Agent::forward`. `forward_with_hooks` applies `before_turn`, calls the overridable `self.forward`, then applies `after_turn` and records exactly one `TokenCount`/`TurnComplete`. The default `forward` itself uses the hooked model and tool steps, so calling `forward` does not disable middleware. It returns an outcome and does not record turn completion.
 
-`TurnContext` is per-turn state: it carries the `Recorder`, `ThreadConfig`, `TurnId`, iteration, accumulated usage, initial plan, `pending_tool_calls`, whether a model iteration has started, and a reminder queue. `remind(reminder)` queues a `SystemReminder`; `flush_reminders()` records the queued reminders in order, one `SystemReminder` event each. A model iteration stays started while its pending tool calls execute; `ModelRequestCompleted(i)` is emitted only after the scheduling decision for those calls. Model calls are capped at `max_tool_iterations + 1`; the last default call has tools disabled and follows a `ToolLimitReached` reminder.
+`TurnContext` is per-turn state: it carries the `Recorder`, `AgentConfig`, `TurnId`, iteration, accumulated usage, initial plan, `pending_tool_calls`, whether a model iteration has started, and a reminder queue. `remind(reminder)` queues a `SystemReminder`; `flush_reminders()` records the queued reminders in order, one `SystemReminder` event each. A model iteration stays started while its pending tool calls execute; `ModelRequestCompleted(i)` is emitted only after the scheduling decision for those calls. Model calls are capped at `max_tool_iterations + 1`; the last default call has tools disabled and follows a `ToolLimitReached` reminder.
 
 A custom `forward` is responsible for preserving the same observable event and budget contracts for work it performs. `TurnContext::begin_model_iteration` and `finish_model_iteration` provide the shared model-boundary operations; `finish_model_iteration` records `ModelRequestCompleted` and adds that call's usage to the turn total. Pending tool calls likewise have explicit set/take methods.
 
@@ -204,7 +204,7 @@ The model step records `ModelRequestStarted`, flushes queued reminders, reads th
 
 After each successful model step and each execution of the pending tool calls, the scheduler computes a default next step and runs `after_step` with a read-only `StepOutput` and that mutable plan. Later middleware can replace a nonterminal plan. `Done` is locked when it is the default or first selected; later middleware still observes it but cannot change the termination or its outcome. Invalid transitions are runtime errors. If the selected model step does not execute its returned tool calls, the complete assistant message omits those calls, preserves text and records a warning with the ignored count. This avoids dangling calls in history.
 
-`AgentEngine::forward` starts turns: it resolves the turn's `TurnResources`, then the crate-private `engine::turn::drive_turn` records `TurnStarted`, the optional environment context and the user message, creates a fresh agent with the resolved `AgentFactory` (`Fn(Arc<dyn Llm>, Arc<Tools>, Vec<Arc<dyn Middleware>>, Arc<Skills>, &ThreadConfig) -> Box<dyn Agent>`, receiving the resolved model, tools, middleware and skills) and runs `forward_with_hooks`. Install custom agents with `AgentEngineBuilder::agent_kind` (registering under `REACT_AGENT_KIND` replaces the default) and select them per profile with `kind`.
+`AgentEngine::forward` starts turns: it resolves the turn's `TurnResources`, then the crate-private `engine::turn::drive_turn` records `TurnStarted`, the optional environment context and the user message, creates a fresh agent with the resolved `AgentFactory` (`Fn(Arc<dyn Llm>, Arc<Tools>, Vec<Arc<dyn Middleware>>, Arc<Skills>, &AgentConfig) -> Box<dyn Agent>`, receiving the resolved model, tools, middleware and skills) and runs `forward_with_hooks`. Install custom agents with `AgentEngineBuilder::agent_kind` (registering under `REACT_AGENT_KIND` replaces the default) and select them per profile with `kind`.
 
 ### Middleware hooks
 
@@ -421,15 +421,22 @@ whenever they share a profile (or both use none).
 
 ### Config priority
 
-Each turn's effective `ThreadConfig` is built by applying four layers of
+Each turn's effective `AgentConfig` is built by applying four layers of
 settings (an `AgentProfile` contributes its flattened settings fields) in increasing priority, each only overriding fields it sets
-(`ThreadConfig::apply_settings`, unchanged from the pre-engine thread path):
+(`AgentConfig::apply_settings`, unchanged from the pre-engine thread path):
 
 ```text
 built-in defaults  <  thread UpdateSettings  <  engine EngineConfig.defaults  <  selected AgentProfile
 ```
 
-The engine's own configuration therefore outranks whatever a thread's client
+`AgentConfig` lives in `agent::agent_config` and is what agents, `TurnContext`
+and middleware hooks consume. `AgentProfile` (in `engine::engine_config`) stays a
+flat YAML map but has two field groups: engine fields (`kind`, `tool_filters`,
+`skill_filters`) used only by the engine to pick the agent implementation and
+filter the resource pool, and agent fields (the rest) passed on as a partial
+`ThreadSettings` update to `AgentConfig::apply_settings`.
+
+Given this order, the engine's own configuration outranks whatever a thread's client
 sent through `Command::UpdateSettings`; a profile can in turn override the
 engine's global defaults (for example pinning a different `model` or
 `system_prompt`). The first successful `UpdateSettings` still gates `StartTurn`
@@ -443,7 +450,7 @@ is called once per turn, not once per thread, and is the mechanism behind hot
 reload: it reads one `Arc<EngineConfig>` snapshot via `ArcSwap::load_full()` and
 uses it for the entire turn, so an `update_config` racing with an in-flight
 turn never changes that turn's view. `TurnResources { config, model, tools, middlewares, skills, factory }`
-bundles the merged `ThreadConfig`, a fresh set of resources (model, filtered
+bundles the merged `AgentConfig`, a fresh set of resources (model, filtered
 `Tools`, skill subset, middleware), and the `AgentFactory` for the
 profile's agent `kind` (`"react"` when unset).
 

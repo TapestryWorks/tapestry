@@ -16,7 +16,7 @@ pub struct ReactAgent {
 
 impl ReactAgent {
     /// Create a standard ReAct agent. The tool-iteration budget is read from
-    /// the turn's `ThreadConfig`.
+    /// the turn's `AgentConfig`.
     pub fn new(
         model: Arc<dyn Llm>,
         tools: Arc<Tools>,

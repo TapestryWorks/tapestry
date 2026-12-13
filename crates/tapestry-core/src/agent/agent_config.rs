@@ -1,8 +1,12 @@
 use tapestry_protocol::{MemoryCompression, ThreadSettings};
 
-/// Resolved configuration for a thread session.
+/// Fully resolved configuration consumed by an agent for one turn.
+///
+/// Built from built-in defaults and partial [`ThreadSettings`] layers via
+/// [`AgentConfig::apply_settings`]: thread `UpdateSettings`, then engine
+/// defaults, then the selected profile (see [`crate::AgentProfile`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreadConfig {
+pub struct AgentConfig {
     pub model: String,
     pub system_prompt: Option<String>,
     pub max_tool_iterations: u32,
@@ -14,7 +18,7 @@ pub struct ThreadConfig {
     pub personal_memory: bool,
 }
 
-impl Default for ThreadConfig {
+impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             model: "mock-model".into(),
@@ -28,7 +32,7 @@ impl Default for ThreadConfig {
     }
 }
 
-impl ThreadConfig {
+impl AgentConfig {
     pub fn apply_settings(&mut self, settings: &ThreadSettings) {
         if let Some(model) = &settings.model {
             self.model = model.clone();
@@ -69,7 +73,7 @@ mod tests {
 
     #[test]
     fn apply_settings_merges_partial_updates() {
-        let mut config = ThreadConfig::default();
+        let mut config = AgentConfig::default();
         config.apply_settings(&ThreadSettings {
             model: Some("gpt-test".into()),
             max_tool_iterations: Some(3),
@@ -83,7 +87,7 @@ mod tests {
 
     #[test]
     fn agent_name_updates_alone() {
-        let mut config = ThreadConfig::default();
+        let mut config = AgentConfig::default();
         config.apply_settings(&ThreadSettings {
             model: Some("m".into()),
             ..Default::default()
@@ -98,7 +102,7 @@ mod tests {
 
     #[test]
     fn include_time_context_defaults_on_and_updates_alone() {
-        let mut config = ThreadConfig::default();
+        let mut config = AgentConfig::default();
         assert!(config.include_time_context);
         config.apply_settings(&ThreadSettings {
             model: Some("m".into()),
@@ -115,7 +119,7 @@ mod tests {
 
     #[test]
     fn system_prompt_without_agent_name_is_unchanged() {
-        let mut config = ThreadConfig::default();
+        let mut config = AgentConfig::default();
         assert_eq!(config.effective_system_prompt(), None);
         config.system_prompt = Some("Be brief.".into());
         assert_eq!(
@@ -126,7 +130,7 @@ mod tests {
 
     #[test]
     fn system_prompt_appends_agent_name() {
-        let mut config = ThreadConfig {
+        let mut config = AgentConfig {
             system_prompt: Some("Be brief.".into()),
             agent_name: Some("planner".into()),
             ..Default::default()

@@ -9,9 +9,9 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use tapestry_protocol::{ThreadSettings, TurnId};
 
+use crate::agent::AgentConfig;
 use crate::agent::{Agent, AgentFactory, ReactAgent};
 use crate::clock::Clock;
-use crate::config::ThreadConfig;
 use crate::error::CoreError;
 use crate::mcp::{connect_mcp, McpServer};
 use crate::middleware::Middleware;
@@ -46,7 +46,7 @@ pub const REACT_AGENT_KIND: &str = "react";
 /// filtered tools, skill subset and middleware and the
 /// agent factory that should drive it.
 pub struct TurnResources {
-    pub config: ThreadConfig,
+    pub config: AgentConfig,
     pub model: Arc<dyn Llm>,
     pub tools: Arc<Tools>,
     pub middlewares: Vec<Arc<dyn Middleware>>,
@@ -145,7 +145,7 @@ impl AgentEngine {
             None => None,
         };
 
-        let mut config = ThreadConfig::default();
+        let mut config = AgentConfig::default();
         config.apply_settings(thread_settings);
         config.apply_settings(&snapshot.defaults.settings());
         if let Some(profile) = profile {
@@ -299,11 +299,9 @@ impl AgentEngineBuilder {
         let mut agent_kinds: BTreeMap<String, AgentFactory> = BTreeMap::new();
         agent_kinds.insert(
             REACT_AGENT_KIND.to_owned(),
-            Arc::new(
-                |model, tools, middlewares, skills, _config: &ThreadConfig| {
-                    Box::new(ReactAgent::new(model, tools, middlewares, skills)) as Box<dyn Agent>
-                },
-            ),
+            Arc::new(|model, tools, middlewares, skills, _config: &AgentConfig| {
+                Box::new(ReactAgent::new(model, tools, middlewares, skills)) as Box<dyn Agent>
+            }),
         );
         Self {
             llm,
@@ -364,7 +362,7 @@ impl AgentEngineBuilder {
                 Arc<Tools>,
                 Vec<Arc<dyn Middleware>>,
                 Arc<Skills>,
-                &ThreadConfig,
+                &AgentConfig,
             ) -> Box<dyn Agent>
             + Send
             + Sync

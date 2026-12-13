@@ -10,7 +10,7 @@ use tapestry_protocol::{
     TurnCompleteEvent, TurnId, WarningEvent,
 };
 
-use crate::config::ThreadConfig;
+use crate::agent::AgentConfig;
 use crate::error::CoreError;
 use crate::middleware::{AuxiliaryModelCall, HookCtx, Middleware, ToolDecision};
 use crate::model::Llm;
@@ -50,7 +50,7 @@ pub struct TurnOutcome {
 /// Mutable state belonging to one running turn.
 pub struct TurnContext<'a> {
     pub recorder: &'a mut Recorder,
-    pub config: &'a ThreadConfig,
+    pub config: &'a AgentConfig,
     pub turn_id: TurnId,
     /// First scheduler step for this turn; default at [`TurnContext::new`], then mutable by `before_turn`.
     pub initial_step: TurnStep,
@@ -64,7 +64,7 @@ pub struct TurnContext<'a> {
 }
 
 impl<'a> TurnContext<'a> {
-    pub fn new(recorder: &'a mut Recorder, config: &'a ThreadConfig, turn_id: TurnId) -> Self {
+    pub fn new(recorder: &'a mut Recorder, config: &'a AgentConfig, turn_id: TurnId) -> Self {
         let reminders = Arc::new(ReminderQueue::default());
         let initial_step = Self::initial_call_model_step(0, config, &reminders);
         Self {
@@ -97,7 +97,7 @@ impl<'a> TurnContext<'a> {
 
     fn initial_call_model_step(
         iteration: u32,
-        config: &ThreadConfig,
+        config: &AgentConfig,
         reminders: &ReminderQueue,
     ) -> TurnStep {
         let allow_tools = iteration < config.max_tool_iterations;
@@ -730,7 +730,7 @@ pub type AgentFactory = Arc<
             Arc<Tools>,
             Vec<Arc<dyn Middleware>>,
             Arc<Skills>,
-            &ThreadConfig,
+            &AgentConfig,
         ) -> Box<dyn Agent>
         + Send
         + Sync,
@@ -753,7 +753,7 @@ mod tests {
         let store = Arc::new(InMemoryEventStore::new());
         let clock = Arc::new(FixedClock::new("2026-11-23", "UTC"));
         let mut recorder = Recorder::new(store, clock, ThreadId::new());
-        let config = ThreadConfig::default();
+        let config = AgentConfig::default();
         let mut ctx = TurnContext::new(&mut recorder, &config, TurnId::new());
 
         ctx.initial_step = TurnStep::Done {
@@ -783,7 +783,7 @@ mod tests {
         let store = Arc::new(InMemoryEventStore::new());
         let clock = Arc::new(FixedClock::new("2026-11-23", "UTC"));
         let mut recorder = Recorder::new(store, clock, ThreadId::new());
-        let config = ThreadConfig::default();
+        let config = AgentConfig::default();
         let mut ctx = TurnContext::new(&mut recorder, &config, TurnId::new());
 
         ctx.remind(SystemReminder::custom("agent"));
@@ -813,7 +813,7 @@ mod tests {
         store.fail_after(0);
         let clock = Arc::new(FixedClock::new("2026-11-23", "UTC"));
         let mut recorder = Recorder::new(store, clock, ThreadId::new());
-        let config = ThreadConfig::default();
+        let config = AgentConfig::default();
         let mut ctx = TurnContext::new(&mut recorder, &config, TurnId::new());
 
         ctx.remind(SystemReminder::ToolLimitReached);
@@ -828,9 +828,9 @@ mod tests {
         let store = Arc::new(InMemoryEventStore::new());
         let clock = Arc::new(FixedClock::new("2026-11-23", "UTC"));
         let mut recorder = Recorder::new(store, clock, ThreadId::new());
-        let config = ThreadConfig {
+        let config = AgentConfig {
             max_tool_iterations: u32::MAX,
-            ..ThreadConfig::default()
+            ..AgentConfig::default()
         };
         let mut ctx = TurnContext::new(&mut recorder, &config, TurnId::new());
         ctx.iteration = u32::MAX;
@@ -851,9 +851,9 @@ mod tests {
         let store = Arc::new(InMemoryEventStore::new());
         let clock = Arc::new(FixedClock::new("2026-11-23", "UTC"));
         let mut recorder = Recorder::new(store, clock, ThreadId::new());
-        let config = ThreadConfig {
+        let config = AgentConfig {
             include_time_context: false,
-            ..ThreadConfig::default()
+            ..AgentConfig::default()
         };
         let mut agent = crate::agent::ReactAgent::new(
             Arc::new(MockLlm),

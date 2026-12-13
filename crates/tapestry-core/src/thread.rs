@@ -80,7 +80,7 @@ struct Session {
 }
 
 /// Merge `update` onto `base`: only fields set in `update` change, matching
-/// [`ThreadConfig::apply_settings`]'s "last write wins per field" semantics
+/// [`crate::AgentConfig::apply_settings`]'s "last write wins per field" semantics
 /// but kept as raw, optional `ThreadSettings` (no built-in defaults applied).
 fn merge_settings(base: &mut ThreadSettings, update: &ThreadSettings) {
     macro_rules! merge_field {
@@ -475,9 +475,9 @@ mod tests {
     };
 
     use super::*;
+    use crate::agent::AgentConfig;
     use crate::agent::{Agent, ReactAgent, StepOutput, TurnOutcome, TurnStep};
     use crate::clock::FixedClock;
-    use crate::config::ThreadConfig;
     use crate::formatter::prompt::render_system_reminder;
     use crate::formatter::{Formatter, OpenAiFormatter};
     use crate::middleware::{HookCtx, Middleware, ToolDecision};
@@ -812,7 +812,7 @@ mod tests {
             .await;
         assert!(matches!(
             &retry[0].msg,
-            EventMsg::SessionConfigured(event) if event.model == ThreadConfig::default().model
+            EventMsg::SessionConfigured(event) if event.model == AgentConfig::default().model
         ));
         assert!(agent_text(&client.turn("after retry", None).await).is_empty());
     }

@@ -4,8 +4,8 @@ use tapestry_protocol::{
     EnvironmentContextUpdatedEvent, EventMsg, TurnId, TurnStartedEvent, UserMessageEvent,
 };
 
+use crate::agent::AgentConfig;
 use crate::clock::Clock;
-use crate::config::ThreadConfig;
 use crate::context::next_context_entry;
 use crate::error::CoreError;
 use crate::middleware::Middleware;
@@ -27,7 +27,7 @@ pub(crate) async fn drive_turn(
     turn_id: TurnId,
     content: String,
     name: Option<String>,
-    config: &ThreadConfig,
+    config: &AgentConfig,
     model: Arc<dyn Llm>,
     mut tools: Arc<Tools>,
     middlewares: Vec<Arc<dyn Middleware>>,
@@ -715,7 +715,7 @@ mod tests {
         clock: Arc<FixedClock>,
         store: Arc<dyn EventStore>,
         recorder: Recorder,
-        config: ThreadConfig,
+        config: AgentConfig,
         thread: ThreadId,
     }
 
@@ -723,7 +723,7 @@ mod tests {
         fn with_store(
             model: Arc<dyn Llm>,
             clock: Arc<FixedClock>,
-            config: ThreadConfig,
+            config: AgentConfig,
             store: Arc<dyn EventStore>,
         ) -> Self {
             let thread = ThreadId::new();
@@ -737,16 +737,16 @@ mod tests {
             }
         }
 
-        fn new(model: Arc<dyn Llm>, clock: Arc<FixedClock>, config: ThreadConfig) -> Self {
+        fn new(model: Arc<dyn Llm>, clock: Arc<FixedClock>, config: AgentConfig) -> Self {
             Self::with_store(model, clock, config, Arc::new(InMemoryEventStore::new()))
         }
 
         /// Time context has dedicated tests; elsewhere keep the history exact.
-        fn without_time(model: Arc<dyn Llm>, config: &ThreadConfig) -> Self {
+        fn without_time(model: Arc<dyn Llm>, config: &AgentConfig) -> Self {
             Self::new(
                 model,
                 Arc::new(FixedClock::new("2026-11-04", "UTC")),
-                ThreadConfig {
+                AgentConfig {
                     include_time_context: false,
                     ..config.clone()
                 },
@@ -807,7 +807,7 @@ mod tests {
     async fn run(
         model: Arc<dyn Llm>,
         message: &str,
-        config: &ThreadConfig,
+        config: &AgentConfig,
     ) -> (Result<(), CoreError>, Vec<Event>, Harness) {
         let mut h = Harness::without_time(model, config);
         let (result, events, _) = h.turn(message).await;
@@ -857,7 +857,7 @@ mod tests {
 
     #[tokio::test]
     async fn direct_answer_event_order() {
-        let (result, events, h) = run(Arc::new(MockLlm), "hello", &ThreadConfig::default()).await;
+        let (result, events, h) = run(Arc::new(MockLlm), "hello", &AgentConfig::default()).await;
         result.unwrap();
         assert_eq!(
             kinds(&events),
@@ -886,8 +886,7 @@ mod tests {
 
     #[tokio::test]
     async fn tool_turn_event_order_envelope_and_history() {
-        let mut h =
-            Harness::without_time(Arc::new(NonStreaming(MockLlm)), &ThreadConfig::default());
+        let mut h = Harness::without_time(Arc::new(NonStreaming(MockLlm)), &AgentConfig::default());
         let (result, events, sid) = h.turn("please tool:echo now").await;
         result.unwrap();
         assert_eq!(
@@ -943,7 +942,7 @@ mod tests {
 
     #[tokio::test]
     async fn streaming_mock_tool_turn_emits_deltas_with_one_message_id() {
-        let mut h = Harness::without_time(Arc::new(MockLlm), &ThreadConfig::default());
+        let mut h = Harness::without_time(Arc::new(MockLlm), &AgentConfig::default());
         let (result, events, _) = h.turn("please tool:echo now").await;
         result.unwrap();
         let kinds = kinds(&events);
@@ -971,7 +970,7 @@ mod tests {
             delta("lo"),
             done(resp(Some("Hello"), vec![])),
         ]]);
-        let (result, events, _) = run(model, "hi", &ThreadConfig::default()).await;
+        let (result, events, _) = run(model, "hi", &AgentConfig::default()).await;
         result.unwrap();
         let messages = message_events(&events);
         let kinds: Vec<_> = messages.iter().map(|m| m.1.as_str()).collect();
@@ -982,7 +981,7 @@ mod tests {
     #[tokio::test]
     async fn non_streaming_client_emits_start_then_message() {
         let model = ScriptedModel::new(vec![resp(Some("hi"), vec![])]);
-        let (result, events, _) = run(model, "go", &ThreadConfig::default()).await;
+        let (result, events, _) = run(model, "go", &AgentConfig::default()).await;
         result.unwrap();
         let messages = message_events(&events);
         assert_eq!(messages.len(), 2);
@@ -994,7 +993,7 @@ mod tests {
     #[tokio::test]
     async fn final_text_wins_over_deltas() {
         let model = StreamScript::new(vec![vec![delta("Hi"), done(resp(Some("Hi!"), vec![]))]]);
-        let (result, events, h) = run(model, "go", &ThreadConfig::default()).await;
+        let (result, events, h) = run(model, "go", &AgentConfig::default()).await;
         result.unwrap();
         assert_eq!(message_events(&events).last().unwrap().1, "message:Hi!");
         assert_eq!(
@@ -1006,7 +1005,7 @@ mod tests {
     #[tokio::test]
     async fn missing_final_text_falls_back_to_deltas() {
         let model = StreamScript::new(vec![vec![delta("H"), delta("i"), done(resp(None, vec![]))]]);
-        let (result, events, _) = run(model, "go", &ThreadConfig::default()).await;
+        let (result, events, _) = run(model, "go", &AgentConfig::default()).await;
         result.unwrap();
         assert_eq!(message_events(&events).last().unwrap().1, "message:Hi");
         match &events.last().unwrap().msg {
@@ -1018,7 +1017,7 @@ mod tests {
     #[tokio::test]
     async fn empty_output_emits_no_message_events() {
         let model = StreamScript::new(vec![vec![delta(""), done(resp(None, vec![]))]]);
-        let (result, events, _) = run(model, "go", &ThreadConfig::default()).await;
+        let (result, events, _) = run(model, "go", &AgentConfig::default()).await;
         result.unwrap();
         assert!(message_events(&events).is_empty());
     }
@@ -1029,7 +1028,7 @@ mod tests {
             delta("Hel"),
             Err(CoreError::Model("cut".into())),
         ]]);
-        let (result, events, h) = run(model, "go", &ThreadConfig::default()).await;
+        let (result, events, h) = run(model, "go", &AgentConfig::default()).await;
         assert!(matches!(result, Err(CoreError::Model(_))));
         let kinds: Vec<_> = message_events(&events).into_iter().map(|m| m.1).collect();
         assert_eq!(kinds, ["start", "delta:Hel"]);
@@ -1039,13 +1038,13 @@ mod tests {
     #[tokio::test]
     async fn stream_ending_without_final_response_is_a_model_error() {
         let model = StreamScript::new(vec![vec![delta("Hel")]]);
-        let (result, _, _) = run(model, "go", &ThreadConfig::default()).await;
+        let (result, _, _) = run(model, "go", &AgentConfig::default()).await;
         assert!(matches!(result, Err(CoreError::Model(_))));
     }
 
     #[tokio::test]
     async fn user_message_event_carries_name() {
-        let mut h = Harness::without_time(Arc::new(MockLlm), &ThreadConfig::default());
+        let mut h = Harness::without_time(Arc::new(MockLlm), &AgentConfig::default());
         h.recorder.begin_submission(SubmissionId::new());
         h.forward("hi", Some("alice".into())).await.unwrap();
         let user = h
@@ -1069,7 +1068,7 @@ mod tests {
             resp(Some("thinking"), vec![ghost.clone(), fail.clone()]),
             resp(Some("recovered"), vec![]),
         ]);
-        let (result, events, _) = run(model.clone(), "go", &ThreadConfig::default()).await;
+        let (result, events, _) = run(model.clone(), "go", &AgentConfig::default()).await;
         result.unwrap();
         assert_eq!(
             kinds(&events),
@@ -1122,7 +1121,7 @@ mod tests {
             resp(None, vec![echo()]),
             resp(Some("summary"), vec![]),
         ]);
-        let config = ThreadConfig {
+        let config = AgentConfig {
             max_tool_iterations: 2,
             ..Default::default()
         };
@@ -1213,7 +1212,7 @@ mod tests {
             resp(None, vec![tc("echo", serde_json::json!({"input": "x"}))]),
             resp(Some("summary"), vec![]),
         ]);
-        let config = ThreadConfig {
+        let config = AgentConfig {
             max_tool_iterations: 1,
             ..Default::default()
         };
@@ -1244,7 +1243,7 @@ mod tests {
     #[tokio::test]
     async fn no_skills_means_no_load_skill_tool_or_catalog() {
         let model = ScriptedModel::new(vec![resp(Some("hi"), vec![])]);
-        let config = ThreadConfig::default();
+        let config = AgentConfig::default();
         let (_result, _events, _h) = run(model.clone(), "go", &config).await;
         let requests = model.requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
@@ -1265,7 +1264,7 @@ mod tests {
             resp(None, vec![tc("echo", Value::Null)]),
             resp(Some("still"), vec![tc("echo", Value::Null)]),
         ]);
-        let config = ThreadConfig {
+        let config = AgentConfig {
             max_tool_iterations: 1,
             ..Default::default()
         };
@@ -1297,7 +1296,7 @@ mod tests {
             resp(None, vec![tc("echo", Value::Null)]),
             Err(CoreError::Model("down".into())),
         ]);
-        let (result, events, h) = run(model, "go", &ThreadConfig::default()).await;
+        let (result, events, h) = run(model, "go", &AgentConfig::default()).await;
         assert!(matches!(result, Err(CoreError::Model(_))));
         assert!(!kinds(&events).contains(&"turn_complete".to_string()));
         assert_history_valid(&h.folded().await);
@@ -1306,7 +1305,7 @@ mod tests {
     #[tokio::test]
     async fn model_failure_on_tool_less_turn_leaves_user_message() {
         let model = ScriptedModel::new(vec![Err(CoreError::Model("down".into()))]);
-        let (result, _, h) = run(model, "go", &ThreadConfig::default()).await;
+        let (result, _, h) = run(model, "go", &AgentConfig::default()).await;
         assert!(result.is_err());
         assert_eq!(h.history().len(), 1);
     }
@@ -1318,7 +1317,7 @@ mod tests {
         let mut h = Harness::with_store(
             Arc::new(MockLlm),
             Arc::new(FixedClock::new("2026-11-04", "UTC")),
-            ThreadConfig {
+            AgentConfig {
                 include_time_context: false,
                 ..Default::default()
             },
@@ -1342,7 +1341,7 @@ mod tests {
                 vec![tc("echo", Value::Null), tc("echo", Value::Null)],
             )]),
             Arc::new(FixedClock::new("2026-11-04", "UTC")),
-            ThreadConfig {
+            AgentConfig {
                 include_time_context: false,
                 ..Default::default()
             },
@@ -1363,7 +1362,7 @@ mod tests {
     #[tokio::test]
     async fn request_carries_system_prompt_with_agent_name() {
         let model = ScriptedModel::new(vec![resp(Some("ok"), vec![])]);
-        let config = ThreadConfig {
+        let config = AgentConfig {
             system_prompt: Some("Base.".into()),
             agent_name: Some("planner".into()),
             ..Default::default()
@@ -1388,7 +1387,7 @@ mod tests {
             let model = ScriptedModel::new((0..turns).map(|_| resp(Some("ok"), vec![])).collect());
             let clock = Arc::new(FixedClock::new("2026-11-04", "Asia/Shanghai"));
             Self {
-                h: Harness::new(model.clone(), clock.clone(), ThreadConfig::default()),
+                h: Harness::new(model.clone(), clock.clone(), AgentConfig::default()),
                 model,
                 clock,
             }
@@ -1511,7 +1510,7 @@ mod tests {
         let mut h = Harness::new(
             model,
             Arc::new(FixedClock::new("2026-11-04", "UTC")),
-            ThreadConfig::default(),
+            AgentConfig::default(),
         );
         assert!(h.turn("a").await.0.is_err());
         assert_eq!(h.history().len(), 2);
@@ -1523,7 +1522,7 @@ mod tests {
     async fn events_carry_clock_timestamp() {
         let clock = Arc::new(FixedClock::new("2026-11-04", "UTC"));
         clock.set_unix_millis(1_234);
-        let mut h = Harness::new(Arc::new(MockLlm), clock, ThreadConfig::default());
+        let mut h = Harness::new(Arc::new(MockLlm), clock, AgentConfig::default());
         let (_, events, _) = h.turn("hi").await;
         assert!(events.iter().all(|e| e.timestamp_ms == 1_234));
     }
@@ -1535,7 +1534,7 @@ mod tests {
             resp(None, vec![call.clone()]),
             resp(Some("done"), vec![]),
         ]);
-        let (result, events, h) = run(model, "go", &ThreadConfig::default()).await;
+        let (result, events, h) = run(model, "go", &AgentConfig::default()).await;
         result.unwrap();
 
         let end = events
@@ -1558,7 +1557,7 @@ mod tests {
     async fn turn_hooks_bracket_other_hooks_and_precede_turn_complete() {
         let trace = Arc::new(Mutex::new(Vec::new()));
         let turn_complete_seen = Arc::new(AtomicBool::new(false));
-        let mut h = Harness::without_time(Arc::new(MockLlm), &ThreadConfig::default());
+        let mut h = Harness::without_time(Arc::new(MockLlm), &AgentConfig::default());
         let mut probe = Probe::new("one", trace.clone());
         probe.event_store = Some(h.store.clone());
         probe.turn_complete_seen = Some(turn_complete_seen.clone());
@@ -1614,7 +1613,7 @@ mod tests {
     #[tokio::test]
     async fn model_hooks_observe_request_and_response_without_emitting_events() {
         let model = ScriptedModel::new(vec![resp(Some("ok"), vec![])]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut probe = Probe::new("observe", trace);
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1632,14 +1631,14 @@ mod tests {
             );
         }
         let baseline = ScriptedModel::new(vec![resp(Some("ok"), vec![])]);
-        let (_, baseline_events, _) = run(baseline, "go", &ThreadConfig::default()).await;
+        let (_, baseline_events, _) = run(baseline, "go", &AgentConfig::default()).await;
         assert_eq!(kinds(&events), kinds(&baseline_events));
     }
 
     #[tokio::test]
     async fn model_hooks_cannot_add_tool_calls() {
         let model = ScriptedModel::new(vec![resp(Some("hello"), vec![])]);
-        let mut h = Harness::without_time(model, &ThreadConfig::default());
+        let mut h = Harness::without_time(model, &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         h.agent = h.agent.middleware(Arc::new(Probe::new("observe", trace)));
 
@@ -1659,7 +1658,7 @@ mod tests {
     #[tokio::test]
     async fn before_model_reminder_is_in_this_request_exactly_once() {
         let model = ScriptedModel::new(vec![resp(Some("ok"), vec![])]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut probe = Probe::new("brief", trace);
         probe.before_model_reminder = Some("be brief");
@@ -1692,7 +1691,7 @@ mod tests {
     #[tokio::test]
     async fn multiple_middlewares_record_reminders_in_registration_order() {
         let model = ScriptedModel::new(vec![resp(Some("ok"), vec![])]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut a = Probe::new("a", trace.clone());
         a.before_model_reminder = Some("a");
@@ -1723,7 +1722,7 @@ mod tests {
             resp(None, vec![tc("echo", serde_json::json!({"input":"x"}))]),
             resp(Some("done"), vec![]),
         ]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut probe = Probe::new("after", trace);
         probe.after_model_reminder = Some("after model");
@@ -1750,7 +1749,7 @@ mod tests {
             ),
             resp(Some("done"), vec![]),
         ]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut probe = Probe::new("tool", trace);
         probe.before_tool_reminder = Some("before tool");
@@ -1796,7 +1795,7 @@ mod tests {
     #[tokio::test]
     async fn after_step_reminder_before_done_is_recorded_before_token_count() {
         let model = ScriptedModel::new(vec![resp(Some("ok"), vec![]), resp(Some("again"), vec![])]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut probe = Probe::new("step", trace);
         probe.after_step_reminder = Some("wrap up");
@@ -1831,7 +1830,7 @@ mod tests {
         }
 
         let model = ScriptedModel::new(vec![resp(Some("ok"), vec![])]);
-        let mut h = Harness::without_time(model, &ThreadConfig::default());
+        let mut h = Harness::without_time(model, &AgentConfig::default());
         h.agent = h.agent.middleware(Arc::new(AfterTurnReminder));
         let (result, events, _) = h.turn("go").await;
         result.unwrap();
@@ -1859,7 +1858,7 @@ mod tests {
         }
 
         let model = ScriptedModel::new(vec![resp(Some("ok"), vec![])]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         h.agent = h.agent.middleware(Arc::new(BeforeTurnReminder));
         let (result, events, _) = h.turn("go").await;
         result.unwrap();
@@ -1876,7 +1875,7 @@ mod tests {
         let mut h = Harness::with_store(
             model.clone(),
             Arc::new(FixedClock::new("2026-11-04", "UTC")),
-            ThreadConfig {
+            AgentConfig {
                 include_time_context: false,
                 ..Default::default()
             },
@@ -1899,7 +1898,7 @@ mod tests {
     #[tokio::test]
     async fn zero_tool_budget_request_ends_with_the_limit_reminder() {
         let model = ScriptedModel::new(vec![resp(Some("summary"), vec![])]);
-        let config = ThreadConfig {
+        let config = AgentConfig {
             max_tool_iterations: 0,
             ..Default::default()
         };
@@ -1916,7 +1915,7 @@ mod tests {
     async fn limit_reminder_does_not_interleave_with_assistant_message_events() {
         let echo = || tc("echo", serde_json::json!({"input": "x"}));
         let model = ScriptedModel::new(vec![resp(None, vec![echo()]), resp(Some("end"), vec![])]);
-        let config = ThreadConfig {
+        let config = AgentConfig {
             max_tool_iterations: 1,
             ..Default::default()
         };
@@ -1936,7 +1935,7 @@ mod tests {
             resp(None, vec![call.clone()]),
             resp(Some("done"), vec![]),
         ]);
-        let mut h = Harness::without_time(model, &ThreadConfig::default());
+        let mut h = Harness::without_time(model, &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut probe = Probe::new("rewrite", trace);
         probe.tool_input = Some("patched");
@@ -1977,7 +1976,7 @@ mod tests {
             ),
             resp(Some("done"), vec![]),
         ]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut probe = Probe::new("result", trace);
         probe.after_output = Some("rewritten");
@@ -2004,7 +2003,7 @@ mod tests {
         let executions = Arc::new(AtomicUsize::new(0));
         let mut tools = Tools::new();
         tools.register(Arc::new(CountingEchoTool(executions.clone())));
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut first = Probe::new("first", trace.clone());
         first.skip_output = Some("skipped");
@@ -2048,7 +2047,7 @@ mod tests {
         let executions = Arc::new(AtomicUsize::new(0));
         let mut tools = Tools::new();
         tools.register(Arc::new(CountingEchoTool(executions.clone())));
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         h.agent = AgentEngine::builder(model)
             .tool_registry(&tools)
             .middleware(Arc::new(SkipFirstCall(AtomicUsize::new(0))));
@@ -2078,7 +2077,7 @@ mod tests {
             resp(None, vec![tc("missing", serde_json::Value::Null)]),
             resp(Some("done"), vec![]),
         ]);
-        let mut h = Harness::without_time(model, &ThreadConfig::default());
+        let mut h = Harness::without_time(model, &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         h.agent = h
             .agent
@@ -2102,7 +2101,7 @@ mod tests {
             ),
             resp(Some("done"), vec![]),
         ]);
-        let mut h = Harness::without_time(model, &ThreadConfig::default());
+        let mut h = Harness::without_time(model, &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut first = Probe::new("A", trace.clone());
         first.tool_input = Some("a");
@@ -2172,7 +2171,7 @@ mod tests {
     #[tokio::test]
     async fn before_model_error_stops_turn_without_after_turn_or_model_call() {
         let model = ScriptedModel::new(vec![resp(Some("unreachable"), vec![])]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut probe = Probe::new("failure", trace.clone());
         probe.fail_before_model = true;
@@ -2214,7 +2213,7 @@ mod tests {
             reply(usage(10, 2, 5, 1), vec![tc("echo", Value::Null)]),
             reply(usage(20, 3, 7, 0), vec![]),
         ]);
-        let (result, events, _) = run(model, "go", &ThreadConfig::default()).await;
+        let (result, events, _) = run(model, "go", &AgentConfig::default()).await;
         result.unwrap();
 
         let completed: Vec<_> = events
@@ -2243,7 +2242,7 @@ mod tests {
             tc("echo", serde_json::json!({"input":"second"})),
         ];
         let model = ScriptedModel::new(vec![resp(None, calls)]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let results = Arc::new(Mutex::new(Vec::new()));
         h.agent = h.agent.middleware(Arc::new(FinishAfterTools {
@@ -2308,7 +2307,7 @@ mod tests {
             resp(None, vec![tc("echo", serde_json::json!({"input":"once"}))]),
             resp(Some("done"), vec![]),
         ]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         h.agent = h.agent.middlewares([
             Arc::new(SelectModelForToolStep) as Arc<dyn Middleware>,
             Arc::new(RestoreToolStep),
@@ -2336,7 +2335,7 @@ mod tests {
             resp(None, vec![tc("echo", serde_json::json!({"input":"one"}))]),
             resp(Some("done"), vec![]),
         ]);
-        let mut h = Harness::without_time(model, &ThreadConfig::default());
+        let mut h = Harness::without_time(model, &AgentConfig::default());
         let iterations = Arc::new(Mutex::new(Vec::new()));
         h.agent = h
             .agent
@@ -2384,7 +2383,7 @@ mod tests {
                 replies.push(response);
             }
             let model = ScriptedModel::new(replies);
-            let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+            let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
             h.agent = h.agent.middleware(Arc::new(DropCalls { next_step }));
 
             let (result, events, _) = h.turn("go").await;
@@ -2420,7 +2419,7 @@ mod tests {
     #[tokio::test]
     async fn a_locked_default_done_cannot_be_reopened() {
         let model = ScriptedModel::new(vec![resp(Some("answer"), vec![])]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let mut probe = Probe::new("reopen", Arc::new(Mutex::new(Vec::new())));
         probe.step_override = Some(TurnStep::CallModel { allow_tools: false });
         h.agent = h.agent.middleware(Arc::new(probe));
@@ -2439,7 +2438,7 @@ mod tests {
     #[tokio::test]
     async fn initial_done_skips_model_and_still_completes_the_turn() {
         let model = ScriptedModel::new(vec![]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let mut probe = Probe::new("initial", Arc::new(Mutex::new(Vec::new())));
         probe.initial_step = Some(TurnStep::Done {
             finish: FinishReason::Completed,
@@ -2465,7 +2464,7 @@ mod tests {
     #[tokio::test]
     async fn initial_call_tool_without_pending_tool_calls_is_an_error() {
         let model = ScriptedModel::new(vec![]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let mut probe = Probe::new("initial", Arc::new(Mutex::new(Vec::new())));
         probe.initial_step = Some(TurnStep::CallTool);
         h.agent = h.agent.middleware(Arc::new(probe));
@@ -2484,7 +2483,7 @@ mod tests {
     #[tokio::test]
     async fn after_step_error_stops_later_hooks_and_completion() {
         let model = ScriptedModel::new(vec![resp(Some("answer"), vec![])]);
-        let mut h = Harness::without_time(model, &ThreadConfig::default());
+        let mut h = Harness::without_time(model, &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut failing = Probe::new("failing", trace.clone());
         failing.fail_after_step = true;
@@ -2516,7 +2515,7 @@ mod tests {
     #[tokio::test]
     async fn reasoning_and_single_tool_overrides_run_inside_their_hooks() {
         let model = ScriptedModel::new(vec![]);
-        let mut h = Harness::without_time(model, &ThreadConfig::default());
+        let mut h = Harness::without_time(model, &AgentConfig::default());
         let reasoning_calls = Arc::new(AtomicUsize::new(0));
         let acting_calls = Arc::new(AtomicUsize::new(0));
         let trace = Arc::new(Mutex::new(Vec::new()));
@@ -2583,7 +2582,7 @@ mod tests {
 
     #[tokio::test]
     async fn forward_override_is_wrapped_and_completes_once() {
-        let mut h = Harness::without_time(ScriptedModel::new(vec![]), &ThreadConfig::default());
+        let mut h = Harness::without_time(ScriptedModel::new(vec![]), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut probe = Probe::new("turn", trace.clone());
         let turn_complete_seen = Arc::new(AtomicBool::new(true));
@@ -2648,7 +2647,7 @@ mod tests {
 
         for (requested, retained, allow_tools) in cases {
             let model = ScriptedModel::new(vec![resp(None, requested)]);
-            let mut h = Harness::without_time(model, &ThreadConfig::default());
+            let mut h = Harness::without_time(model, &AgentConfig::default());
             h.agent = h.agent.agent_kind(
                 REACT_AGENT_KIND,
                 move |model, tools, middlewares, skills, _| {
@@ -2695,7 +2694,7 @@ mod tests {
         );
         let mut h = Harness::without_time(
             model.clone(),
-            &ThreadConfig {
+            &AgentConfig {
                 max_tool_iterations,
                 ..Default::default()
             },
@@ -2736,7 +2735,7 @@ mod tests {
             resp(Some("thinking"), vec![]),
             resp(Some("answer"), vec![]),
         ]);
-        let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
+        let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         h.agent = h
             .agent
             .agent_kind(REACT_AGENT_KIND, |model, tools, middlewares, skills, _| {
@@ -2800,7 +2799,7 @@ mod tests {
             resp(None, vec![first.clone(), second.clone()]),
             resp(Some("done"), vec![]),
         ]);
-        let mut h = Harness::without_time(model, &ThreadConfig::default());
+        let mut h = Harness::without_time(model, &AgentConfig::default());
         let captured = results.clone();
         let expected_second = second.clone();
         h.agent = h.agent.agent_kind(
@@ -2873,7 +2872,7 @@ mod tests {
         ];
         let results = Arc::new(Mutex::new(Vec::new()));
         let model = ScriptedModel::new(vec![resp(None, calls.clone())]);
-        let mut h = Harness::without_time(model, &ThreadConfig::default());
+        let mut h = Harness::without_time(model, &AgentConfig::default());
         let captured = results.clone();
         let expected_calls = calls.clone();
         h.agent = h.agent.agent_kind(
@@ -2923,7 +2922,7 @@ mod tests {
     #[cfg(any())]
     async fn factory_creates_a_fresh_policy_for_every_turn() {
         let model = ScriptedModel::new(vec![resp(Some("one"), vec![]), resp(Some("two"), vec![])]);
-        let mut h = Harness::without_time(model, &ThreadConfig::default());
+        let mut h = Harness::without_time(model, &AgentConfig::default());
         let created = Arc::new(AtomicUsize::new(0));
         let factory_created = created.clone();
         h.agent = h.agent.agent_kind(
