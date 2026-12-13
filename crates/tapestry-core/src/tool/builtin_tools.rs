@@ -12,7 +12,7 @@ use serde_json::json;
 use tapestry_protocol::{ToolCall, ToolResult, ToolSpec};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-use crate::{Tool, Tools};
+use super::{Tool, Tools};
 
 const MAX_BYTES: usize = 1024 * 1024;
 

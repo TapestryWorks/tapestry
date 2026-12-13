@@ -151,7 +151,7 @@ On restart, reopen the same file and call `resume(thread_id).await?` in place of
 | provider integrations | `tapestry-core::model::genai` | Provider configuration, request/response mapping, and the genai-backed `GenaiModelClient` |
 | prompt rendering | `tapestry-core::formatter::utils` | `render_user`, `render_environment_context`, `render_system_reminder` |
 | config / session settings | `tapestry-core::config` + `ThreadSettings` | Sparse overrides |
-| tool execution | `tapestry-core::tool`, `tapestry-core::builtin_tools`, `tapestry-protocol::tool` | `Tool` trait, `Tools`; `ToolSpec`, `ToolCall`, `ToolResult` (protocol) |
+| tool execution | `tapestry-core::tool` (incl. `tool::builtin_tools`), `tapestry-protocol::tool` | `Tool` trait, `Tools`; `ToolSpec`, `ToolCall`, `ToolResult` (protocol) |
 | agent skills | `tapestry-core::skills` | `Skill` trait, `FileSkill`, `Skills` collection, `load_skill` tool |
 | MCP tool servers | `tapestry-core::mcp` | `McpServer` trait, `RmcpServer`, `connect_mcp` |
 | (new in Tapestry) | `tapestry-core::engine` | `AgentEngine`, `AgentEngineBuilder`, `EngineConfig`, `AgentProfile`, `ToolFilter` — process-level resource pool and the only turn driver (`engine::turn::drive_turn`) |
@@ -556,7 +556,7 @@ cargo fmt --all -- --check
 
 ### Built-in local tools
 
-`tapestry-core::builtin_tools` implements `ReadFileTool`, `WriteFileTool`, and
+`tapestry-core::tool::builtin_tools` implements `ReadFileTool`, `WriteFileTool`, and
 `ShellTool` through the existing `Tool` contract. `BuiltinToolsConfig` selects
 individual tools; its default enables none and `all(directory)` enables all
 three. The CLI registers all three against its working directory by default.

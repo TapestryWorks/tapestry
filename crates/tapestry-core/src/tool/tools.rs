@@ -1,26 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use serde_json::Value;
-use tapestry_protocol::{ToolCall, ToolResult, ToolSpec};
+use tapestry_protocol::ToolSpec;
 
-#[async_trait]
-pub trait Tool: Send + Sync {
-    fn name(&self) -> &str;
-    fn spec(&self) -> ToolSpec;
-
-    /// Whether the registry should add Tapestry's call-description argument.
-    /// Return false when the tool's input schema must be passed through intact.
-    fn requires_call_description(&self) -> bool {
-        true
-    }
-
-    /// Always returns a result; failures must not be surfaced as errors.
-    /// Build it with `ToolResult::completed/failed(call, ..)`; the agent loop
-    /// overwrites `call_id` and `tool_name` with those of `call`.
-    async fn execute(&self, call: &ToolCall) -> ToolResult;
-}
+use super::Tool;
 
 /// Name-keyed set of tools available to the agent loop.
 #[derive(Clone, Default)]
@@ -89,42 +73,13 @@ fn require_call_description(schema: &mut Value) {
     }
 }
 
-/// Simple echo tool for mock demonstrations.
-pub struct EchoTool;
-
-#[async_trait]
-impl Tool for EchoTool {
-    fn name(&self) -> &str {
-        "echo"
-    }
-
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "echo".into(),
-            description: "Echo the given input back.".into(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {"input": {"type": "string"}},
-                "required": ["input"],
-            }),
-        }
-    }
-
-    async fn execute(&self, call: &ToolCall) -> ToolResult {
-        let input = call
-            .arguments
-            .get("input")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        ToolResult::completed(call, input)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use tapestry_protocol::{ToolCallId, ToolCallStatus};
+    use async_trait::async_trait;
+    use tapestry_protocol::{ToolCall, ToolCallId, ToolCallStatus, ToolResult};
 
     use super::*;
+    use crate::tool::EchoTool;
 
     fn call(name: &str, arguments: Value) -> ToolCall {
         ToolCall::new(ToolCallId::generate(), name, arguments)
@@ -150,27 +105,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn echo_tool_returns_input() {
-        let call = call("echo", serde_json::json!({"input": "ping"}));
-        let result = EchoTool.execute(&call).await;
-        assert_eq!(result.output, "ping");
-        assert_eq!(result.status, ToolCallStatus::Completed);
-        assert_eq!(result.call_id, call.id);
-        assert_eq!(result.tool_name, "echo");
-    }
-
-    #[tokio::test]
     async fn failure_is_a_result_not_an_error() {
         let result = NamedTool("x").execute(&call("x", Value::Null)).await;
         assert_eq!(result.status, ToolCallStatus::Failed);
         assert_eq!(result.output, "boom");
-    }
-
-    #[test]
-    fn echo_spec_describes_input() {
-        let spec = EchoTool.spec();
-        assert_eq!(spec.name, "echo");
-        assert_eq!(spec.parameters["properties"]["input"]["type"], "string");
     }
 
     #[test]

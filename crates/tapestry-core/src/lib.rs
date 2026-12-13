@@ -3,7 +3,6 @@
 //! Architecture is informed by OpenAI Codex `codex-core`; see `docs/architecture.md`.
 
 pub mod agent;
-pub mod builtin_tools;
 pub mod clock;
 pub mod context;
 pub mod engine;
@@ -30,7 +29,6 @@ pub use agent::{
     Agent, AgentFactory, ReactAgent, ReasoningOutput, StepOutput, StreamedMessage, TurnContext,
     TurnOutcome, TurnStep,
 };
-pub use builtin_tools::{BuiltinToolsConfig, ReadFileTool, ShellTool, WriteFileTool};
 pub use clock::{Clock, ClockError, ClockReading, FixedClock, SystemClock};
 pub use engine::{
     AgentEngine, AgentEngineBuilder, AgentProfile, EngineConfig, SkillFilter, ToolFilter,
@@ -52,6 +50,8 @@ pub use tapestry_protocol::{
     ModelResponse, PersonalMemory, PersonalMemoryKind, PersonalMemoryUpdatedEvent, SystemReminder,
     TokenUsage, ToolCallId, ToolResult, ToolSpec,
 };
+pub use tool::builtin_tools;
+pub use tool::builtin_tools::{BuiltinToolsConfig, ReadFileTool, ShellTool, WriteFileTool};
 
 pub use model::genai::{
     default_api_key_env, parse_model_name, GenaiChatService, GenaiModelClient, GenaiProviderConfig,
