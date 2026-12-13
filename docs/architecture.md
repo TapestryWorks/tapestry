@@ -145,7 +145,8 @@ On restart, reopen the same file and call `resume(session_id).await?` in place o
 | `protocol.rs` — `Submission`, `Op`, `Event`, `EventMsg` | `tapestry-protocol::{submission, event}` | `Command` replaces `Op`; reduced command/event set for v1 |
 | `codex_session.rs` — session lifecycle | `tapestry-core::session` | `TapestrySession`, `SessionBuilder`, `SessionHandle` |
 | rollout recording | `tapestry-core::{store, recorder}` | `EventStore`, `InMemoryEventStore`, `EventSubscription`, `Recorder` |
-| `agent/` — turn policy & driver | `tapestry-core::agent` | `Agent` trait (`reasoning`/`acting`/`forward` + `*_with_hooks`; `ReactAgent` by default) + per-turn agent strategy; turns are driven by `AgentEngine` |
+| `agent/` — turn policy | `tapestry-core::agent` | `Agent` trait (`reasoning`/`acting`/`forward` + `*_with_hooks`; `ReactAgent` by default) + per-turn agent strategy |
+| (new in Tapestry) | `tapestry-core::turn` | `Turn`, `TurnContext`, scheduler/output types and resolved `TurnResources`; owns one turn's lifecycle |
 | conversation history | `tapestry-protocol::model` (`ConversationItem`), `tapestry-core::formatter::formatter_trait` | `ConversationProjection` folds events and repairs unfinished turns |
 | model invocation | `tapestry-protocol::model` (types), `tapestry-core::model` (behavior) | `Llm` (`complete`, `stream`), shared `ModelStream`, and `MockLlm` |
 | provider integrations | `tapestry-core::model::genai` | Provider configuration, request/response mapping, and the genai-backed `GenaiModelClient` |
@@ -154,7 +155,7 @@ On restart, reopen the same file and call `resume(session_id).await?` in place o
 | tool execution | `tapestry-core::tool` (incl. `tool::builtin_tools`), `tapestry-protocol::tool` | `Tool` trait, `Tools`; `ToolSpec`, `ToolCall`, `ToolResult` (protocol) |
 | agent skills | `tapestry-core::skill` | `Skill` trait, `FileSkill`, `Skills` collection, `load_skill` tool |
 | MCP tool servers | `tapestry-core::mcp` | `McpServer` trait, `RmcpServer`, `connect_mcp` |
-| (new in Tapestry) | `tapestry-core::engine` | `AgentEngine`, `AgentEngineBuilder`, `EngineConfig`, `AgentProfile`, `ToolFilter` — process-level resource pool and the only turn driver (`engine::turn::drive_turn`) |
+| (new in Tapestry) | `tapestry-core::engine` | `AgentEngine`, `AgentEngineBuilder`, `EngineConfig`, `AgentProfile`, `ToolFilter` — process-level resource pool and per-turn resource resolution |
 
 `formatter::Formatter` provides default event-stream folding (`events_to_items`) into `ConversationItem`s via `ConversationProjection`, then default conversion into `genai::chat::ChatMessage`s; `format` invokes the two stages in order. Implementors can override either stage. The default message view maps every projected item in order, with no position-based reminder filtering. Unfinished tool calls are repaired when a turn ends; the synthetic results are appended to the items, ahead of the pending reminders. `OpenAiFormatter` uses these defaults. Shared text rendering helpers live in `formatter::utils`; `formatter::prompt` remains a compatibility re-export. `ModelRequest.events` is an ordered snapshot of the model window read from the event store after `ModelRequestStarted` and every reminder queued for this request have been appended. `GenaiModelClient` owns an `Arc<dyn Formatter>` and uses it for both streaming and non-streaming requests; OpenAI Chat and Responses models expose `with_formatter` and default to `OpenAiFormatter`. The public `model_request_to_chat_request` helper uses that default strategy. `model::chat_model` and `model::response_model` each group a concrete OpenAI client that implements `Llm`; `model::chat_model` also holds `MockLlm`. `OpenAiChatModel` pins Chat Completions; `OpenAiResponseModel` pins the Responses API and sends the local event snapshot on each request. Both share the normalized protocol types and `ModelStream`. `AgentEngine` uses `Llm`.
 
@@ -177,7 +178,7 @@ adapter -> event
 | `event` | `Event`, `EventMsg` and the event payloads |
 | `adapter` | Protocol-independent event categories, filters and the `EventAdapter` conversion contract; depends on `event`, not on core or a target protocol |
 
-`TurnStep` is an internal driver-policy type in `tapestry-core::agent`, not a protocol type.
+`TurnStep` is an internal driver-policy type in `tapestry-core::turn`, not a protocol type.
 
 - `ToolCallId` is the provider's original call id; it is generated (`call_` + UUID) only when the provider gives none. Treat it as opaque.
 - Event adapters live in separate protocol-specific crates. They consume one session's events in sequence and may map each input event to zero or more outputs; `EventAdapter::finish` flushes terminal output when a subscription ends. `EventFilter` selects intrinsic event categories consistently across adapters. `tapestry-adapter-cli`'s `CliEventAdapter` emits a `CliOutput` only for `ToolCallBegin`, `ToolCallEnd` and `AssistantMessage` with text, and drops everything else; its `Display` renders `tool call: name(args)`, `tool result: name: output` (with `(failed)`/`(not found)` after the name when not completed) and the assistant content as-is. `CliAdapterOptions::include_deltas` additionally emits raw `AssistantMessageDelta` text. `tapestry-cli` uses the default options and still detects submission completion from the unfiltered events, reporting `Error`/`TurnAborted` details on stderr with a failing exit status.
@@ -194,7 +195,7 @@ adapter -> event
 - `acting(call: &ToolCall)` is the single-tool execution point. Its default implementation calls the matching registered tool and returns `NotFound` for unknown tools.
 - `forward(ctx) -> TurnOutcome` is the unified default scheduler for the closed `TurnStep::{CallModel, CallTool, Done}` set. `CallTool` consumes the pending tool calls stored in `TurnContext`; it cannot be repeated or fabricated. A custom `forward` can define a different flow while keeping the standard `forward_with_hooks` wrapper.
 
-The standard path is `AgentEngine::forward` -> `Agent::forward_with_hooks` -> `Agent::forward`. `forward_with_hooks` applies `before_turn`, calls the overridable `self.forward`, then applies `after_turn` and records exactly one `TokenCount`/`TurnComplete`. The default `forward` itself uses the hooked model and tool steps, so calling `forward` does not disable middleware. It returns an outcome and does not record turn completion.
+The standard path is `AgentEngine::forward` -> `turn::Turn::run` -> `Agent::forward_with_hooks` -> `Agent::forward`. `Turn` owns the lifecycle prologue, trace handling and resolved resources; `forward_with_hooks` applies `before_turn`, calls the overridable `self.forward`, then applies `after_turn` and records exactly one `TokenCount`/`TurnComplete`. The default `forward` itself uses the hooked model and tool steps, so calling `forward` does not disable middleware. It returns an outcome and does not record turn completion.
 
 `TurnContext` is per-turn state: it carries the `Recorder`, `AgentConfig`, `TurnId`, iteration, accumulated usage, initial plan, `pending_tool_calls`, whether a model iteration has started, and a reminder queue. `remind(reminder)` queues a `SystemReminder`; `flush_reminders()` records the queued reminders in order, one `SystemReminder` event each. A model iteration stays started while its pending tool calls execute; `ModelRequestCompleted(i)` is emitted only after the scheduling decision for those calls. Model calls are capped at `max_tool_iterations + 1`; the last default call has tools disabled and follows a `ToolLimitReached` reminder.
 
@@ -204,7 +205,7 @@ The model step records `ModelRequestStarted`, flushes queued reminders, reads th
 
 After each successful model step and each execution of the pending tool calls, the scheduler computes a default next step and runs `after_step` with a read-only `StepOutput` and that mutable plan. Later middleware can replace a nonterminal plan. `Done` is locked when it is the default or first selected; later middleware still observes it but cannot change the termination or its outcome. Invalid transitions are runtime errors. If the selected model step does not execute its returned tool calls, the complete assistant message omits those calls, preserves text and records a warning with the ignored count. This avoids dangling calls in history.
 
-`AgentEngine::forward` starts turns: it resolves the turn's `TurnResources`, then the crate-private `engine::turn::drive_turn` records `TurnStarted`, the optional environment context and the user message, creates a fresh agent with the resolved `AgentFactory` (`Fn(Arc<dyn Llm>, Arc<Tools>, Vec<Arc<dyn Middleware>>, Arc<Skills>, &AgentConfig) -> Box<dyn Agent>`, receiving the resolved model, tools, middleware and skills) and runs `forward_with_hooks`. Install custom agents with `AgentEngineBuilder::agent_kind` (registering under `REACT_AGENT_KIND` replaces the default) and select them per profile with `kind`.
+`AgentEngine::forward` starts turns by resolving `TurnResources` and creating a `turn::Turn`. The turn driver records `TurnStarted`, the optional environment context and the user message, creates a fresh agent with the resolved `AgentFactory` (`Fn(Arc<dyn Llm>, Arc<Tools>, Vec<Arc<dyn Middleware>>, Arc<Skills>, &AgentConfig) -> Box<dyn Agent>`, receiving the resolved model, tools, middleware and skills) and runs `forward_with_hooks`. Install custom agents with `AgentEngineBuilder::agent_kind` (registering under `REACT_AGENT_KIND` replaces the default) and select them per profile with `kind`.
 
 ### Middleware hooks
 
@@ -370,13 +371,14 @@ sequenceDiagram
 ## Agent engine
 
 `tapestry-core::engine` (`AgentEngine`, `AgentEngineBuilder`, `EngineConfig`,
-`AgentProfile`, `ToolFilter`, `TurnResources`) is a process-level resource pool
-that lets one process declare its LLM, tools, skills and agent profiles once
-and share them across sessions, with hot-reloadable configuration. It is
-the **only** turn driver: every session runs its turns through
-`AgentEngine::forward`, which resolves `TurnResources` and then calls the
-crate-private `engine::turn::drive_turn` (the turn prologue plus
-`Agent::forward_with_hooks`). `TapestrySession::builder(model, tools)` /
+`AgentProfile`, `ToolFilter`) is a process-level resource pool that lets one
+process declare its LLM, tools, skills and agent profiles once and share them
+across sessions, with hot-reloadable configuration. `AgentEngine::forward`
+resolves `turn::TurnResources` and delegates lifecycle execution to
+`tapestry-core::turn::Turn`, which runs the turn prologue and
+`Agent::forward_with_hooks`. The `turn` module owns the per-turn object,
+context, scheduler/output types and resource bundle; `agent` owns the
+per-turn strategy interface. `TapestrySession::builder(model, tools)` /
 `TapestrySession::spawn` are shortcuts for a minimal engine over that model and
 registry (default configuration, `"react"`, no skills, middleware or MCP).
 `tapestry-cli` and `tapestry-server` are both migrated to the engine path;
@@ -429,7 +431,7 @@ settings (an `AgentProfile` contributes its flattened settings fields) in increa
 built-in defaults  <  session UpdateSettings  <  engine EngineConfig.defaults  <  selected AgentProfile
 ```
 
-`AgentConfig` lives in `agent::agent_config` and is what agents, `TurnContext`
+`AgentConfig` lives in `agent::agent_config` and is what agents, `turn::TurnContext`
 and middleware hooks consume. `AgentProfile` (in `engine::engine_config`) stays a
 flat YAML map but has two field groups: engine fields (`kind`, `tool_filters`,
 `skill_filters`) used only by the engine to pick the agent implementation and
@@ -543,7 +545,7 @@ only after that event is recorded, so a failed confirmation can be retried.
 ## Testing strategy
 
 - **Protocol:** serde round-trip unit tests for every public request/event type
-- **Core:** `TurnContext` tests cover per-turn state and single-use pending tool calls; `engine::turn` tests cover overridden reasoning/tool/forward methods, middleware registration order, `after_step` scheduling and early finish, tool-budget and event invariants, and scripted model streams; `InMemoryEventStore` and `ConversationProjection` have their own unit tests (ordering, replay, repair); `MockLlm` drives deterministic paths (echo + tool loop, streamed word by word)
+- **Core:** `turn::TurnContext` tests cover per-turn state and single-use pending tool calls; `turn::driver` tests cover overridden reasoning/tool/forward methods, middleware registration order, `after_step` scheduling and early finish, tool-budget and event invariants, and scripted model streams; `InMemoryEventStore` and `ConversationProjection` have their own unit tests (ordering, replay, repair); `MockLlm` drives deterministic paths (echo + tool loop, streamed word by word)
 - **Integration:** `TapestrySession` end-to-end tests via `SessionHandle` and `EventSubscription`, including resume from a stored log
 
 Run locally:

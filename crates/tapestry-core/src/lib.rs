@@ -22,16 +22,14 @@ pub mod skill;
 pub mod store;
 pub mod telemetry;
 pub mod tool;
+pub mod turn;
 
 pub use agent::AgentConfig;
-pub use agent::{
-    Agent, AgentFactory, ReactAgent, ReasoningOutput, StepOutput, StreamedMessage, TurnContext,
-    TurnOutcome, TurnStep,
-};
+pub use agent::{Agent, AgentFactory, ReactAgent};
 pub use clock::{Clock, ClockError, ClockReading, FixedClock, SystemClock};
 pub use engine::{
     AgentEngine, AgentEngineBuilder, AgentProfile, EngineConfig, SkillFilter, ToolFilter,
-    TurnResources, FRAMEWORK_TOOL_NAMES, REACT_AGENT_KIND,
+    FRAMEWORK_TOOL_NAMES, REACT_AGENT_KIND,
 };
 pub use error::CoreError;
 pub use formatter::prompt::{
@@ -51,6 +49,9 @@ pub use tapestry_protocol::{
 };
 pub use tool::builtin_tools;
 pub use tool::builtin_tools::{BuiltinToolsConfig, ReadFileTool, ShellTool, WriteFileTool};
+pub use turn::{
+    ReasoningOutput, StepOutput, StreamedMessage, TurnContext, TurnOutcome, TurnResources, TurnStep,
+};
 
 pub use model::genai::{
     default_api_key_env, parse_model_name, GenaiChatService, GenaiModelClient, GenaiProviderConfig,
@@ -100,6 +101,17 @@ mod compatibility_tests {
         let _: &dyn crate::agent::agent_trait::Agent = &agent;
         fn assert_factory(_: crate::AgentFactory) {}
         let _ = assert_factory;
+
+        fn assert_turn_types<'a>(
+            _: crate::agent::agent_trait::TurnContext<'a>,
+            _: crate::agent::agent_trait::TurnStep,
+            _: crate::agent::agent_trait::StepOutput<'a>,
+            _: crate::agent::agent_trait::TurnOutcome,
+            _: crate::agent::agent_trait::ReasoningOutput,
+            _: crate::agent::agent_trait::StreamedMessage,
+        ) {
+        }
+        let _ = assert_turn_types;
     }
 
     #[test]

@@ -4,44 +4,97 @@ use tapestry_protocol::{
     EnvironmentContextUpdatedEvent, EventMsg, TurnId, TurnStartedEvent, UserMessageEvent,
 };
 
-use crate::agent::AgentConfig;
 use crate::clock::Clock;
 use crate::context::next_context_entry;
 use crate::error::CoreError;
-use crate::middleware::Middleware;
-use crate::model::Llm;
 use crate::recall::RecallHistoryTool;
 use crate::recorder::Recorder;
-use crate::skill::Skills;
+use crate::telemetry::TraceReporter;
+use crate::turn::{TurnContext, TurnResources};
+
+#[cfg(test)]
+use crate::agent::AgentConfig;
+#[cfg(test)]
+use crate::middleware::Middleware;
+#[cfg(test)]
+use crate::model::Llm;
+#[cfg(test)]
 use crate::tool::Tools;
 
-use crate::agent::{AgentFactory, TurnContext};
+/// One submitted turn and the resources resolved for its execution.
+pub(crate) struct Turn {
+    turn_id: TurnId,
+    content: String,
+    name: Option<String>,
+    resources: TurnResources,
+}
 
-/// Turn-running kernel used by [`super::AgentEngine`]: records the turn
-/// prologue (`TurnStarted`, environment context, user message), then drives
-/// the per-turn [`crate::agent::Agent`] built by `factory` with the resources resolved for
-/// this turn.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn drive_turn(
+impl Turn {
+    pub(crate) fn new(
+        turn_id: TurnId,
+        content: String,
+        name: Option<String>,
+        resources: TurnResources,
+    ) -> Self {
+        Self {
+            turn_id,
+            content,
+            name,
+            resources,
+        }
+    }
+
+    pub(crate) async fn run(
+        self,
+        recorder: &mut Recorder,
+        clock: &dyn Clock,
+        history_recall: bool,
+        trace_reporter: Option<&TraceReporter>,
+    ) -> Result<(), CoreError> {
+        let Self {
+            turn_id,
+            content,
+            name,
+            resources,
+        } = self;
+        recorder.set_turn(Some(turn_id));
+        if trace_reporter.is_some() {
+            recorder.start_trace(turn_id);
+        }
+        let result = drive(
+            recorder,
+            turn_id,
+            content,
+            name,
+            resources,
+            clock,
+            history_recall,
+        )
+        .await;
+        if let (Some(reporter), Some(trace)) = (trace_reporter, recorder.take_trace()) {
+            reporter.submit(trace, result.is_err());
+        }
+        result
+    }
+}
+
+async fn drive(
     recorder: &mut Recorder,
     turn_id: TurnId,
     content: String,
     name: Option<String>,
-    config: &AgentConfig,
-    model: Arc<dyn Llm>,
-    mut tools: Arc<Tools>,
-    middlewares: Vec<Arc<dyn Middleware>>,
-    skills: Arc<Skills>,
-    factory: &AgentFactory,
+    resources: TurnResources,
     clock: &dyn Clock,
     history_recall: bool,
 ) -> Result<(), CoreError> {
     let turn_start = recorder
         .record(EventMsg::TurnStarted(TurnStartedEvent {}))
         .await?;
-    if let Some(context) =
-        next_context_entry(&recorder.messages(), config.include_time_context, clock)
-    {
+    if let Some(context) = next_context_entry(
+        &recorder.messages(),
+        resources.config.include_time_context,
+        clock,
+    ) {
         recorder
             .record(EventMsg::EnvironmentContextUpdated(
                 EnvironmentContextUpdatedEvent { context },
@@ -52,6 +105,7 @@ pub(crate) async fn drive_turn(
         .record(EventMsg::UserMessage(UserMessageEvent { name, content }))
         .await?;
 
+    let mut tools = resources.tools;
     if history_recall {
         Arc::make_mut(&mut tools).register(Arc::new(RecallHistoryTool::new(
             recorder.event_store().clone(),
@@ -59,9 +113,15 @@ pub(crate) async fn drive_turn(
             turn_start.log_position,
         )));
     }
-    let mut agent = factory(model, tools, middlewares, skills, config);
-    let mut ctx = TurnContext::new(recorder, config, turn_id);
-    ctx.personal_memory_source = config.personal_memory.then_some(user);
+    let mut agent = (resources.factory)(
+        resources.model,
+        tools,
+        resources.middlewares,
+        resources.skills,
+        &resources.config,
+    );
+    let mut ctx = TurnContext::new(recorder, &resources.config, turn_id);
+    ctx.personal_memory_source = resources.config.personal_memory.then_some(user);
     agent.forward_with_hooks(&mut ctx).await
 }
 
@@ -80,9 +140,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::agent::{
-        Agent, ReactAgent, ReasoningOutput, StepOutput, TurnContext, TurnOutcome, TurnStep,
-    };
+    use crate::agent::{Agent, ReactAgent};
     use crate::clock::FixedClock;
     use crate::engine::{AgentEngine, AgentEngineBuilder, REACT_AGENT_KIND};
     use crate::middleware::{HookCtx, ToolDecision};
@@ -92,6 +150,7 @@ mod tests {
     use crate::store::testing::FlakyStore;
     use crate::store::{EventStore, InMemoryEventStore};
     use crate::tool::{EchoTool, Tool};
+    use crate::turn::{ReasoningOutput, StepOutput, TurnContext, TurnOutcome, TurnStep};
 
     fn request_history(request: &ModelRequest) -> Vec<ConversationItem> {
         ConversationProjection::fold(&request.events).messages()

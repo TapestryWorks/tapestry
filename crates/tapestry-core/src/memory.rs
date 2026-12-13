@@ -7,9 +7,10 @@ use tapestry_protocol::{
     MemoryCompressionMode, ModelRequest, TokenUsage, UserMessageEvent,
 };
 
-use crate::agent::{Agent, TurnContext};
+use crate::agent::Agent;
 use crate::middleware::AuxiliaryModelCall;
 use crate::projection::ConversationProjection;
+use crate::turn::TurnContext;
 use crate::CoreError;
 
 const SUMMARY_PREFIX: &str = "Summary of earlier conversation (background only):\n";

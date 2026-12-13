@@ -6,9 +6,9 @@ use tapestry_protocol::{
 };
 
 use crate::agent::AgentConfig;
-use crate::agent::{StepOutput, TurnStep};
 use crate::error::CoreError;
 use crate::reminder::ReminderQueue;
+use crate::turn::{StepOutput, TurnStep};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AuxiliaryModelCall {

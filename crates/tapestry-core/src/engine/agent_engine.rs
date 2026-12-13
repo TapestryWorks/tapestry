@@ -22,11 +22,11 @@ use crate::recorder::Recorder;
 use crate::skill::{Skill, Skills, LOAD_SKILL_TOOL_NAME};
 use crate::telemetry::TraceReporter;
 use crate::tool::{Tool, Tools};
+use crate::turn::{Turn, TurnResources};
 
 #[cfg(test)]
 use super::engine_config::AgentProfile;
 use super::engine_config::EngineConfig;
-use super::turn::drive_turn;
 
 /// Tool names reserved for the framework. Normal tools MUST NOT use these
 /// names; each appears only when its own functional condition is met (a
@@ -41,18 +41,6 @@ pub const FRAMEWORK_TOOL_NAMES: &[&str] = &[
 /// Name of the built-in agent implementation used when a profile doesn't
 /// select one.
 pub const REACT_AGENT_KIND: &str = "react";
-
-/// Resources resolved for one turn: the effective config, the model,
-/// filtered tools, skill subset and middleware and the
-/// agent factory that should drive it.
-pub struct TurnResources {
-    pub config: AgentConfig,
-    pub model: Arc<dyn Llm>,
-    pub tools: Arc<Tools>,
-    pub middlewares: Vec<Arc<dyn Middleware>>,
-    pub skills: Arc<Skills>,
-    pub factory: AgentFactory,
-}
 
 /// Process-level shared resource pool. Immutable after
 /// [`AgentEngineBuilder::build`]; its [`EngineConfig`] can be hot-swapped
@@ -252,29 +240,14 @@ impl AgentEngine {
         resources: TurnResources,
         clock: &dyn Clock,
     ) -> Result<(), CoreError> {
-        recorder.set_turn(Some(turn_id));
-        if self.trace_reporter.is_some() {
-            recorder.start_trace(turn_id);
-        }
-        let result = drive_turn(
-            recorder,
-            turn_id,
-            content,
-            name,
-            &resources.config,
-            resources.model,
-            resources.tools,
-            resources.middlewares,
-            resources.skills,
-            &resources.factory,
-            clock,
-            self.history_recall,
-        )
-        .await;
-        if let (Some(reporter), Some(trace)) = (&self.trace_reporter, recorder.take_trace()) {
-            reporter.submit(trace, result.is_err());
-        }
-        result
+        Turn::new(turn_id, content, name, resources)
+            .run(
+                recorder,
+                clock,
+                self.history_recall,
+                self.trace_reporter.as_ref(),
+            )
+            .await
     }
 }
 

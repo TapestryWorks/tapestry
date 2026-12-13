@@ -9,9 +9,10 @@ use tapestry_protocol::{
     PersonalMemoryUpdatedEvent, TokenUsage, ToolCall, ToolSpec, UserMessageEvent,
 };
 
-use crate::agent::{Agent, TurnContext};
+use crate::agent::Agent;
 use crate::middleware::AuxiliaryModelCall;
 use crate::projection::ConversationProjection;
+use crate::turn::TurnContext;
 use crate::CoreError;
 
 pub const EXTRACT_PERSONAL_MEMORY_TOOL_NAME: &str = "extract_personal_memory";
