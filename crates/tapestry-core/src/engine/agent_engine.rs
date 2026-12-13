@@ -9,7 +9,6 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use tapestry_protocol::{ThreadSettings, TurnId};
 
-use crate::agent::agent_loop::drive_turn;
 use crate::agent::{Agent, AgentFactory, ReactAgent};
 use crate::clock::Clock;
 use crate::config::ThreadConfig;
@@ -27,6 +26,7 @@ use crate::tool::{Tool, ToolRegistry};
 #[cfg(test)]
 use super::engine_config::AgentProfile;
 use super::engine_config::EngineConfig;
+use super::turn::drive_turn;
 
 /// Tool names reserved for the framework. Normal tools MUST NOT use these
 /// names; each appears only when its own functional condition is met (a
@@ -72,6 +72,25 @@ pub struct AgentEngine {
 impl AgentEngine {
     pub fn builder(llm: Arc<dyn Llm>) -> AgentEngineBuilder {
         AgentEngineBuilder::new(llm)
+    }
+
+    /// Minimal engine around a ready-made registry: default configuration,
+    /// built-in `"react"` agent, no skills, middleware or MCP servers. Backs
+    /// the infallible [`crate::TapestryThread::builder`] shortcut, so it keeps
+    /// that API's "last registration wins" semantics and skips the builder's
+    /// reserved/duplicate name checks.
+    pub(crate) fn from_registry(llm: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> Arc<Self> {
+        let builder = AgentEngineBuilder::new(llm);
+        Arc::new(AgentEngine {
+            llm: builder.llm,
+            tools,
+            skills: Arc::new(Skills::default()),
+            agent_kinds: builder.agent_kinds,
+            middlewares: Vec::new(),
+            config: ArcSwap::new(Arc::new(EngineConfig::default())),
+            history_recall: false,
+            trace_reporter: None,
+        })
     }
 
     /// Current configuration snapshot.
@@ -202,8 +221,11 @@ impl AgentEngine {
             .collect()
     }
 
-    /// Run one turn: resolve this turn's resources, then drive it exactly
-    /// like [`crate::AgentLoop::forward`].
+    /// Run one turn: resolve this turn's resources once, then record the
+    /// turn prologue and drive a fresh agent built by the resolved factory.
+    /// Events are stamped with `turn_id` from here on. On error the turn
+    /// simply stops: the thread boundary records the `Error`, and the history
+    /// projection repairs unanswered tool calls when it sees it.
     #[allow(clippy::too_many_arguments)]
     pub async fn forward(
         &self,
@@ -216,6 +238,20 @@ impl AgentEngine {
         clock: &dyn Clock,
     ) -> Result<(), CoreError> {
         let resources = self.resolve(profile, thread_settings)?;
+        self.run_turn(recorder, turn_id, content, name, resources, clock)
+            .await
+    }
+
+    /// Drive one turn with already-resolved resources.
+    pub(crate) async fn run_turn(
+        &self,
+        recorder: &mut Recorder,
+        turn_id: TurnId,
+        content: String,
+        name: Option<String>,
+        resources: TurnResources,
+        clock: &dyn Clock,
+    ) -> Result<(), CoreError> {
         recorder.set_turn(Some(turn_id));
         if self.trace_reporter.is_some() {
             recorder.start_trace(turn_id);
@@ -245,6 +281,7 @@ impl AgentEngine {
 /// Builds an [`AgentEngine`]: registers the shared resource pool and named
 /// agent implementations, connects MCP servers, then validates everything
 /// atomically.
+#[derive(Clone)]
 pub struct AgentEngineBuilder {
     llm: Arc<dyn Llm>,
     tools: Vec<Arc<dyn Tool>>,
@@ -288,6 +325,17 @@ impl AgentEngineBuilder {
 
     pub fn tools(mut self, tools: impl IntoIterator<Item = Arc<dyn Tool>>) -> Self {
         self.tools.extend(tools);
+        self
+    }
+
+    /// Add every tool from `registry`, as if each were passed to
+    /// [`AgentEngineBuilder::tool`].
+    pub fn tool_registry(mut self, registry: &ToolRegistry) -> Self {
+        for spec in registry.specs() {
+            if let Some(tool) = registry.get(&spec.name) {
+                self.tools.push(tool);
+            }
+        }
         self
     }
 
@@ -360,6 +408,25 @@ impl AgentEngineBuilder {
     /// detect tool-name collisions (including with the framework's reserved
     /// names). Fails atomically: no partially-usable engine is returned.
     pub async fn build(self) -> Result<Arc<AgentEngine>, CoreError> {
+        let mut registry = self.local_registry()?;
+        let skills = Skills::new(self.skills.clone())?;
+        for server in &self.mcp_servers {
+            connect_mcp(server.as_ref(), &mut registry).await?;
+        }
+        self.assemble(registry, skills)
+    }
+
+    /// Synchronous [`AgentEngineBuilder::build`] for engines without MCP
+    /// servers.
+    #[cfg(test)]
+    pub(crate) fn build_local(self) -> Result<Arc<AgentEngine>, CoreError> {
+        assert!(self.mcp_servers.is_empty(), "MCP servers need `build`");
+        let registry = self.local_registry()?;
+        let skills = Skills::new(self.skills.clone())?;
+        self.assemble(registry, skills)
+    }
+
+    fn local_registry(&self) -> Result<ToolRegistry, CoreError> {
         let mut registry = ToolRegistry::new();
         for tool in &self.tools {
             let name = tool.name();
@@ -375,13 +442,14 @@ impl AgentEngineBuilder {
             }
             registry.register(tool.clone());
         }
+        Ok(registry)
+    }
 
-        let skills = Skills::new(self.skills)?;
-
-        for server in &self.mcp_servers {
-            connect_mcp(server.as_ref(), &mut registry).await?;
-        }
-
+    fn assemble(
+        self,
+        registry: ToolRegistry,
+        skills: Skills,
+    ) -> Result<Arc<AgentEngine>, CoreError> {
         let known_kinds: Vec<&str> = self.agent_kinds.keys().map(String::as_str).collect();
         self.config.validate(&known_kinds)?;
 

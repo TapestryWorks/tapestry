@@ -76,7 +76,7 @@ Each `Submission` carries a correlating `SubmissionId`; every `Event` echoes tha
 The event log is the single source of truth for a thread. Conversation history is not stored separately; it is a projection folded from the log.
 
 ```text
- AgentLoop / thread worker
+ AgentEngine / thread worker
         | record(msg)
         v
     Recorder --append--> EventStore (per-thread log, positions 1, 2, 3, ...)
@@ -145,7 +145,7 @@ On restart, reopen the same file and call `resume(thread_id).await?` in place of
 | `protocol.rs` — `Submission`, `Op`, `Event`, `EventMsg` | `tapestry-protocol::{submission, event}` | `Command` replaces `Op`; reduced command/event set for v1 |
 | `codex_thread.rs` — thread lifecycle | `tapestry-core::thread` | `TapestryThread`, `ThreadBuilder`, `ThreadHandle` |
 | rollout recording | `tapestry-core::{store, recorder}` | `EventStore`, `InMemoryEventStore`, `EventSubscription`, `Recorder` |
-| `agent/` — turn policy & driver | `tapestry-core::agent` | `Agent` trait (`reasoning`/`acting`/`forward` + `*_with_hooks`; `ReactAgent` by default) + `AgentLoop::forward` (turn prologue) |
+| `agent/` — turn policy & driver | `tapestry-core::agent` | `Agent` trait (`reasoning`/`acting`/`forward` + `*_with_hooks`; `ReactAgent` by default) + per-turn agent strategy; turns are driven by `AgentEngine` |
 | conversation history | `tapestry-protocol::model` (`ConversationItem`), `tapestry-core::formatter::formatter_trait` | `ConversationProjection` folds events and repairs unfinished turns |
 | model invocation | `tapestry-protocol::model` (types), `tapestry-core::model` (behavior) | `Llm` (`complete`, `stream`), shared `ModelStream`, and `MockLlm` |
 | provider integrations | `tapestry-core::model::genai` | Provider configuration, request/response mapping, and the genai-backed `GenaiModelClient` |
@@ -154,9 +154,9 @@ On restart, reopen the same file and call `resume(thread_id).await?` in place of
 | tool execution | `tapestry-core::tool`, `tapestry-core::builtin_tools`, `tapestry-protocol::tool` | `Tool` trait, `ToolRegistry`; `ToolSpec`, `ToolCall`, `ToolResult` (protocol) |
 | agent skills | `tapestry-core::skills` | `Skill` trait, `FileSkill`, `Skills` collection, `load_skill` tool |
 | MCP tool servers | `tapestry-core::mcp` | `McpServer` trait, `RmcpServer`, `connect_mcp` |
-| (new in Tapestry) | `tapestry-core::engine` | `AgentEngine`, `AgentEngineBuilder`, `EngineConfig`, `AgentProfile`, `ToolFilter` — process-level resource pool, additive to `AgentLoop`/`ThreadBuilder` |
+| (new in Tapestry) | `tapestry-core::engine` | `AgentEngine`, `AgentEngineBuilder`, `EngineConfig`, `AgentProfile`, `ToolFilter` — process-level resource pool and the only turn driver (`engine::turn::drive_turn`) |
 
-`formatter::Formatter` provides default event-stream folding (`events_to_items`) into `ConversationItem`s via `ConversationProjection`, then default conversion into `genai::chat::ChatMessage`s; `format` invokes the two stages in order. Implementors can override either stage. The default message view maps every projected item in order, with no position-based reminder filtering. Unfinished tool calls are repaired when a turn ends; the synthetic results are appended to the items, ahead of the pending reminders. `OpenAiFormatter` uses these defaults. Shared text rendering helpers live in `formatter::utils`; `formatter::prompt` remains a compatibility re-export. `ModelRequest.events` is an ordered snapshot of the model window read from the event store after `ModelRequestStarted` and every reminder queued for this request have been appended. `GenaiModelClient` owns an `Arc<dyn Formatter>` and uses it for both streaming and non-streaming requests; OpenAI Chat and Responses models expose `with_formatter` and default to `OpenAiFormatter`. The public `model_request_to_chat_request` helper uses that default strategy. `model::chat_model` and `model::response_model` each group a concrete OpenAI client that implements `Llm`; `model::chat_model` also holds `MockLlm`. `OpenAiChatModel` pins Chat Completions; `OpenAiResponseModel` pins the Responses API and sends the local event snapshot on each request. Both share the normalized protocol types and `ModelStream`. `AgentLoop` uses `Llm`.
+`formatter::Formatter` provides default event-stream folding (`events_to_items`) into `ConversationItem`s via `ConversationProjection`, then default conversion into `genai::chat::ChatMessage`s; `format` invokes the two stages in order. Implementors can override either stage. The default message view maps every projected item in order, with no position-based reminder filtering. Unfinished tool calls are repaired when a turn ends; the synthetic results are appended to the items, ahead of the pending reminders. `OpenAiFormatter` uses these defaults. Shared text rendering helpers live in `formatter::utils`; `formatter::prompt` remains a compatibility re-export. `ModelRequest.events` is an ordered snapshot of the model window read from the event store after `ModelRequestStarted` and every reminder queued for this request have been appended. `GenaiModelClient` owns an `Arc<dyn Formatter>` and uses it for both streaming and non-streaming requests; OpenAI Chat and Responses models expose `with_formatter` and default to `OpenAiFormatter`. The public `model_request_to_chat_request` helper uses that default strategy. `model::chat_model` and `model::response_model` each group a concrete OpenAI client that implements `Llm`; `model::chat_model` also holds `MockLlm`. `OpenAiChatModel` pins Chat Completions; `OpenAiResponseModel` pins the Responses API and sends the local event snapshot on each request. Both share the normalized protocol types and `ModelStream`. `AgentEngine` uses `Llm`.
 
 ### Protocol layers
 
@@ -181,7 +181,7 @@ adapter -> event
 
 - `ToolCallId` is the provider's original call id; it is generated (`call_` + UUID) only when the provider gives none. Treat it as opaque.
 - Event adapters live in separate protocol-specific crates. They consume one thread's events in sequence and may map each input event to zero or more outputs; `EventAdapter::finish` flushes terminal output when a subscription ends. `EventFilter` selects intrinsic event categories consistently across adapters. `tapestry-adapter-cli`'s `CliEventAdapter` emits a `CliOutput` only for `ToolCallBegin`, `ToolCallEnd` and `AssistantMessage` with text, and drops everything else; its `Display` renders `tool call: name(args)`, `tool result: name: output` (with `(failed)`/`(not found)` after the name when not completed) and the assistant content as-is. `CliAdapterOptions::include_deltas` additionally emits raw `AssistantMessageDelta` text. `tapestry-cli` uses the default options and still detects submission completion from the unfiltered events, reporting `Error`/`TurnAborted` details on stderr with a failing exit status.
-- `ToolResult { call_id, tool_name, output, status }` is the single result type: tools return it, `ToolCallEnd` carries it, and the projection stores it in history. After a tool runs, `AgentLoop` overwrites `call_id`/`tool_name` with those of the call.
+- `ToolResult { call_id, tool_name, output, status }` is the single result type: tools return it, `ToolCallEnd` carries it, and the projection stores it in history. After a tool runs, the core turn driver overwrites `call_id`/`tool_name` with those of the call.
 - `TokenUsage { input_tokens, output_tokens, cache_read_tokens, cache_write_tokens }` (`u64`). `input_tokens` excludes cache reads/writes (genai's total prompt tokens are split accordingly); `output_tokens` includes reasoning. `total_tokens` is derived: written on serialization, ignored on deserialization.
 
 ## Turn execution
@@ -194,7 +194,7 @@ adapter -> event
 - `acting(call: &ToolCall)` is the single-tool execution point. Its default implementation calls the matching registered tool and returns `NotFound` for unknown tools.
 - `forward(ctx) -> TurnOutcome` is the unified default scheduler for the closed `TurnStep::{CallModel, CallTool, Done}` set. `CallTool` consumes the pending tool calls stored in `TurnContext`; it cannot be repeated or fabricated. A custom `forward` can define a different flow while keeping the standard `forward_with_hooks` wrapper.
 
-The standard path is `AgentLoop::forward` -> `Agent::forward_with_hooks` -> `Agent::forward`. `forward_with_hooks` applies `before_turn`, calls the overridable `self.forward`, then applies `after_turn` and records exactly one `TokenCount`/`TurnComplete`. The default `forward` itself uses the hooked model and tool steps, so calling `forward` does not disable middleware. It returns an outcome and does not record turn completion.
+The standard path is `AgentEngine::forward` -> `Agent::forward_with_hooks` -> `Agent::forward`. `forward_with_hooks` applies `before_turn`, calls the overridable `self.forward`, then applies `after_turn` and records exactly one `TokenCount`/`TurnComplete`. The default `forward` itself uses the hooked model and tool steps, so calling `forward` does not disable middleware. It returns an outcome and does not record turn completion.
 
 `TurnContext` is per-turn state: it carries the `Recorder`, `ThreadConfig`, `TurnId`, iteration, accumulated usage, initial plan, `pending_tool_calls`, whether a model iteration has started, and a reminder queue. `remind(reminder)` queues a `SystemReminder`; `flush_reminders()` records the queued reminders in order, one `SystemReminder` event each. A model iteration stays started while its pending tool calls execute; `ModelRequestCompleted(i)` is emitted only after the scheduling decision for those calls. Model calls are capped at `max_tool_iterations + 1`; the last default call has tools disabled and follows a `ToolLimitReached` reminder.
 
@@ -204,13 +204,13 @@ The model step records `ModelRequestStarted`, flushes queued reminders, reads th
 
 After each successful model step and each execution of the pending tool calls, the scheduler computes a default next step and runs `after_step` with a read-only `StepOutput` and that mutable plan. Later middleware can replace a nonterminal plan. `Done` is locked when it is the default or first selected; later middleware still observes it but cannot change the termination or its outcome. Invalid transitions are runtime errors. If the selected model step does not execute its returned tool calls, the complete assistant message omits those calls, preserves text and records a warning with the ignored count. This avoids dangling calls in history.
 
-`AgentLoop` starts turns: it records `TurnStarted`, the optional environment context and the user message, then creates a fresh agent with its `AgentFactory` (`Fn(Arc<dyn Llm>, Arc<ToolRegistry>, Vec<Arc<dyn Middleware>>, Arc<Skills>, &ThreadConfig) -> Box<dyn Agent>`, receiving the loop's model, tools and middleware) and runs `forward_with_hooks`. Install custom agents with `AgentLoop::with_agent_factory` and inject the configured loop with `ThreadBuilder::agent_loop(AgentLoop)`.
+`AgentEngine::forward` starts turns: it resolves the turn's `TurnResources`, then the crate-private `engine::turn::drive_turn` records `TurnStarted`, the optional environment context and the user message, creates a fresh agent with the resolved `AgentFactory` (`Fn(Arc<dyn Llm>, Arc<ToolRegistry>, Vec<Arc<dyn Middleware>>, Arc<Skills>, &ThreadConfig) -> Box<dyn Agent>`, receiving the resolved model, tools, middleware and skills) and runs `forward_with_hooks`. Install custom agents with `AgentEngineBuilder::agent_kind` (registering under `REACT_AGENT_KIND` replaces the default) and select them per profile with `kind`.
 
 ### Middleware hooks
 
-Middleware is passed to the `AgentFactory`; `AgentLoop::with_middleware` /
-`with_middlewares`
-bind it to every agent the loop creates, and the constructors default to none.
+Middleware is passed to the `AgentFactory`; `AgentEngineBuilder::middleware` /
+`middlewares`
+bind it to every agent the engine creates, and engines default to none.
 All hooks run in middleware registration order, including `after_turn`,
 `after_model`, `after_tool` and `after_step`. `HookCtx` provides the thread id,
 turn id, optional model/tool iteration and read-only thread configuration.
@@ -265,7 +265,7 @@ when resuming a thread.
 
 ### Streaming model output
 
-`AgentLoop` always calls `Llm::stream`, which returns a `ModelStream` of `ModelStreamItem`s: zero or more `TextDelta { text }`, then exactly one `Completed { response }` carrying the full text, tool calls and usage. The default `stream` wraps `complete`, so non-streaming clients need no changes. `MockLlm` streams text word by word; `model::genai::GenaiModelClient` uses genai's `exec_chat_stream` with content, tool-call and usage capture (text chunks become deltas, the end event becomes `Completed`; a stream ending without it is a model error).
+`AgentEngine` turns always call `Llm::stream`, which returns a `ModelStream` of `ModelStreamItem`s: zero or more `TextDelta { text }`, then exactly one `Completed { response }` carrying the full text, tool calls and usage. The default `stream` wraps `complete`, so non-streaming clients need no changes. `MockLlm` streams text word by word; `model::genai::GenaiModelClient` uses genai's `exec_chat_stream` with content, tool-call and usage capture (text chunks become deltas, the end event becomes `Completed`; a stream ending without it is a model error).
 
 - Each assistant message gets a core-generated `MessageId`, shared by its `AssistantMessageStart`, `AssistantMessageDelta`s and final `AssistantMessage`; every model output uses a new id.
 - `AssistantMessageStart` is recorded at the first non-empty delta, or just before the final message when there were no deltas. An output with no text, no tool calls and no deltas records none of these events.
@@ -323,7 +323,7 @@ All events carry the triggering `SubmissionId`, and turn events carry the `turn_
 sequenceDiagram
     participant Client
     participant Thread as TapestryThread
-    participant Loop as AgentLoop
+    participant Loop as AgentEngine
     participant Agent
     participant Model as Llm
     participant Tools as ToolRegistry
@@ -373,24 +373,23 @@ sequenceDiagram
 `AgentProfile`, `ToolFilter`, `TurnResources`) is a process-level resource pool
 that lets one process declare its LLM, tools, skills and agent profiles once
 and share them across threads, with hot-reloadable configuration. It is
-**additive**: `AgentLoop` and `ThreadBuilder` keep working exactly as before,
-and `TapestryThread::builder(model, tools)` still builds a thread the old way.
-`AgentEngine::thread_builder` gives threads an alternative, engine-backed path
-that shares `drive_turn` (the turn prologue plus `Agent::forward_with_hooks`)
-with `AgentLoop::forward`, so both paths produce identical event sequences.
+the **only** turn driver: every thread runs its turns through
+`AgentEngine::forward`, which resolves `TurnResources` and then calls the
+crate-private `engine::turn::drive_turn` (the turn prologue plus
+`Agent::forward_with_hooks`). `TapestryThread::builder(model, tools)` /
+`TapestryThread::spawn` are shortcuts for a minimal engine over that model and
+registry (default configuration, `"react"`, no skills, middleware or MCP).
 `tapestry-cli` and `tapestry-server` are both migrated to the engine path;
 `crates/tapestry-core/examples/minimal_turn.rs` demonstrates it directly
 against `MockLlm`.
 
-> **Implementation note:** the original design considered *moving*
-> `with_agent_factory`/`with_middleware(s)` off `AgentLoop` onto
-> `AgentEngineBuilder`. The shipped design keeps both paths side by side
-> instead — `AgentLoop` is unchanged, `AgentEngine::forward` resolves
-> `TurnResources` then calls the same shared `drive_turn` helper, and
-> `ThreadBuilder` gained an internal `Backend` enum (`Loop(AgentLoop)` or
-> `Engine { engine, profile, clock }`) to route between them. This kept the
-> change additive instead of breaking `AgentLoop`'s existing public API and
-> its tests.
+> **History:** the engine first shipped alongside a separate `AgentLoop`
+> driver behind a `ThreadBuilder` `Backend` enum. `AgentLoop` has since been
+> merged into the engine: its factory, middleware, skills, history recall and
+> tracing options live on `AgentEngineBuilder` (`agent_kind`, `middleware(s)`,
+> `skill(s)`, `with_history_recall`, `trace_reporter`; `tool_registry` adds an
+> existing `ToolRegistry`), and `ThreadBuilder::agent_loop`/`with_skills`/
+> `with_history_recall`/`trace_reporter` were removed.
 
 ### Resource pool
 
@@ -478,8 +477,7 @@ are reserved: `AgentEngineBuilder::build` rejects a registered tool using one of
 these names, and `resolve`/`drive_turn` never gate their presence by the engine-wide
 or profile tool lists. Each appears only when its own functional condition
 holds instead: `load_skill` when the resolved skill subset is non-empty
-(`Skills::load_skill_tool()`), `recall_history` when the engine (or, on the
-legacy path, the `AgentLoop`/`ThreadBuilder`) has `with_history_recall()` set,
+(`Skills::load_skill_tool()`), `recall_history` when the engine has `with_history_recall()` set,
 and `extract_personal_memory` when `ThreadSettings::personal_memory` is
 enabled for the turn.
 
@@ -502,21 +500,16 @@ submissions scoped to a different (or no) profile.
 
 ### Relationship to `ThreadBuilder`
 
-`ThreadBuilder` carries an optional `Arc<AgentEngine>` plus profile name,
-populated by the crate-private `ThreadBuilder::from_engine` that
-`AgentEngine::thread_builder` calls after validating the profile. When present,
-`ThreadBuilder::start` builds a `Backend::Engine { engine, profile, clock }`
-instead of a `Backend::Loop(AgentLoop)`; the thread worker calls
-`AgentEngine::forward` once per turn instead of a fixed `AgentLoop`. **The
-engine-backed path ignores `ThreadBuilder::with_skills`,
-`with_history_recall`, and `trace_reporter`** — those settings have no effect
-when a thread has an engine, because the engine already owns the skill pool,
-`history_recall` flag and `TraceReporter` (set them on `AgentEngineBuilder`
-instead, with the same method names). `ThreadBuilder::agent_loop` is
-similarly inapplicable to the engine path: the agent implementation is chosen
-per turn through the profile's `kind` and the engine's registered
-`agent_kind`s. `TapestryThread::builder(model, tools)` and `TapestryThread::spawn`
-still build the legacy, engine-less `Backend::Loop` path unchanged.
+`ThreadBuilder` always carries an `Arc<AgentEngine>` plus an optional profile
+name, populated by the crate-private `ThreadBuilder::from_engine` that
+`AgentEngine::thread_builder` (after validating the profile) and
+`TapestryThread::builder` call. `ThreadBuilder` itself only configures the
+thread's clock, event store, namespace and session lifecycle; the thread
+worker calls `AgentEngine::forward` once per turn. Skills, history recall,
+tracing, middleware and agent implementations are engine-level and are set on
+`AgentEngineBuilder`. The first `UpdateSettings` resolves the engine once to
+report the effective model in `SessionConfigured`; its settings are committed
+only after that event is recorded, so a failed confirmation can be retried.
 
 ## v1 protocol surface
 
@@ -543,7 +536,7 @@ still build the legacy, engine-less `Backend::Loop` path unchanged.
 ## Testing strategy
 
 - **Protocol:** serde round-trip unit tests for every public request/event type
-- **Core:** `TurnContext` tests cover per-turn state and single-use pending tool calls; `AgentLoop` tests cover overridden reasoning/tool/forward methods, middleware registration order, `after_step` scheduling and early finish, tool-budget and event invariants, and scripted model streams; `InMemoryEventStore` and `ConversationProjection` have their own unit tests (ordering, replay, repair); `MockLlm` drives deterministic paths (echo + tool loop, streamed word by word)
+- **Core:** `TurnContext` tests cover per-turn state and single-use pending tool calls; `engine::turn` tests cover overridden reasoning/tool/forward methods, middleware registration order, `after_step` scheduling and early finish, tool-budget and event invariants, and scripted model streams; `InMemoryEventStore` and `ConversationProjection` have their own unit tests (ordering, replay, repair); `MockLlm` drives deterministic paths (echo + tool loop, streamed word by word)
 - **Integration:** `TapestryThread` end-to-end tests via `ThreadHandle` and `EventSubscription`, including resume from a stored log
 
 Run locally:
@@ -591,11 +584,9 @@ pairs (`None` when empty); `Skills::load_skill_tool()` returns the `load_skill`
 tool that resolves a skill by name to its full `content()` (`None` when
 empty). The `AgentFactory` receives `Arc<Skills>`; `reasoning_with_hooks` appends
 the catalog to the system prompt only when `allow_tools` is true for that
-request. `AgentLoop::with_skills` registers `load_skill` into that loop's own
-tool registry and stores the collection; `ThreadBuilder::with_skills`
-stores the collection and applies this wiring in `start()`, after resolving
-either the default or a caller-supplied custom `AgentLoop`, so custom loops
-receive the same catalog/tool wiring as the default one.
+request. `AgentEngineBuilder::skill`/`skills` validate the collection at `build`;
+`AgentEngine::resolve` filters it per turn and registers `load_skill` for a
+non-empty subset, for every agent implementation alike.
 
 ### MCP abstraction
 

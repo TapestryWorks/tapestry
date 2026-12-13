@@ -9,19 +9,15 @@ use tapestry_protocol::{
     ThreadSettings, TurnAbortReason, TurnAbortedEvent, TurnId,
 };
 
-use crate::agent::AgentLoop;
 use crate::clock::{Clock, SystemClock};
-use crate::config::ThreadConfig;
 use crate::engine::AgentEngine;
 use crate::error::CoreError;
 use crate::model::Llm;
 use crate::projection::ConversationProjection;
 use crate::recorder::Recorder;
 use crate::session;
-use crate::skills::Skills;
 use crate::store::port::{EventStore, EventSubscription, SessionLease};
 use crate::store::{InMemoryEventStore, NamespacedEventStore};
-use crate::telemetry::TraceReporter;
 use crate::tool::ToolRegistry;
 
 /// Routing identity shared by an agent and the agents it invokes in one turn.
@@ -75,12 +71,9 @@ const DEFAULT_CHANNEL_CAPACITY: usize = 64;
 /// here: it is the projection of the event log, owned by the [`Recorder`].
 #[derive(Default)]
 struct Session {
-    /// Accumulated `UpdateSettings`, applied on top of built-in defaults.
-    /// Used directly by the legacy [`Backend::Loop`] path.
-    config: ThreadConfig,
-    /// Same accumulation, kept as raw `ThreadSettings` for [`Backend::Engine`],
-    /// which re-resolves the effective config (including engine defaults and
-    /// the selected profile) every turn.
+    /// Accumulated `UpdateSettings`, kept as raw `ThreadSettings`: the engine
+    /// re-resolves the effective config (including engine defaults and the
+    /// selected profile) every turn.
     settings: ThreadSettings,
     configured: bool,
     active_turn: Option<TurnId>,
@@ -150,23 +143,15 @@ impl ThreadHandle {
     }
 }
 
-/// Configures and starts a [`TapestryThread`].
+/// Configures and starts a [`TapestryThread`]. Every thread runs its turns
+/// through an [`AgentEngine`]; skills, history recall, tracing, middleware and
+/// agent implementations are configured on [`crate::AgentEngineBuilder`].
 pub struct ThreadBuilder {
-    model: Option<Arc<dyn Llm>>,
-    tools: Option<Arc<ToolRegistry>>,
     clock: Arc<dyn Clock>,
     store: Arc<dyn EventStore>,
-    agent_loop: Option<AgentLoop>,
-    trace_reporter: Option<TraceReporter>,
-    history_recall: bool,
     namespace: Option<String>,
-    skills: Option<Arc<Skills>>,
-    /// Set by [`AgentEngine::thread_builder`]: routes this thread through the
-    /// shared resource pool instead of a fixed [`AgentLoop`]. Mutually
-    /// exclusive with `model`/`tools`/`agent_loop`/`skills`/`history_recall`/
-    /// `trace_reporter`, which the engine supplies instead.
-    engine: Option<Arc<AgentEngine>>,
-    engine_profile: Option<String>,
+    engine: Arc<AgentEngine>,
+    profile: Option<String>,
 }
 
 impl ThreadBuilder {
@@ -176,17 +161,11 @@ impl ThreadBuilder {
     /// profile exists.
     pub(crate) fn from_engine(engine: Arc<AgentEngine>, profile: Option<String>) -> Self {
         ThreadBuilder {
-            model: None,
-            tools: None,
             clock: Arc::new(SystemClock),
             store: Arc::new(InMemoryEventStore::new()),
-            agent_loop: None,
-            trace_reporter: None,
-            history_recall: false,
             namespace: None,
-            skills: None,
-            engine: Some(engine),
-            engine_profile: profile,
+            engine,
+            profile,
         }
     }
 
@@ -253,31 +232,6 @@ impl ThreadBuilder {
         self
     }
 
-    /// Enable the built-in `recall_history` tool for this thread.
-    pub fn with_history_recall(mut self) -> Self {
-        self.history_recall = true;
-        self
-    }
-
-    /// Share `skills` with the agent loop: registers its `load_skill` tool
-    /// (if non-empty) and makes its catalog visible to `reasoning`. Applies to
-    /// a custom `agent_loop` too, if one is supplied.
-    pub fn with_skills(mut self, skills: Skills) -> Self {
-        self.skills = Some(Arc::new(skills));
-        self
-    }
-
-    pub fn agent_loop(mut self, agent_loop: AgentLoop) -> Self {
-        self.agent_loop = Some(agent_loop);
-        self
-    }
-
-    /// Enable tracing for this thread, including a custom agent loop if supplied.
-    pub fn trace_reporter(mut self, reporter: TraceReporter) -> Self {
-        self.trace_reporter = Some(reporter);
-        self
-    }
-
     /// Start a new thread. Must be called within a Tokio runtime.
     pub fn spawn(mut self) -> (TapestryThread, ThreadHandle) {
         self.apply_namespace();
@@ -313,35 +267,10 @@ impl ThreadBuilder {
         let mut recorder =
             Recorder::with_projection(self.store, self.clock.clone(), thread_id, projection);
         recorder.set_lease(lease);
-        let backend = if let Some(engine) = self.engine {
-            Backend::Engine {
-                engine,
-                profile: self.engine_profile,
-                clock: self.clock,
-            }
-        } else {
-            let agent_loop = match self.agent_loop {
-                Some(agent_loop) => agent_loop,
-                None => AgentLoop::with_clock(
-                    self.model.expect("legacy thread builder always sets model"),
-                    self.tools.expect("legacy thread builder always sets tools"),
-                    self.clock,
-                ),
-            };
-            let agent_loop = if self.history_recall {
-                agent_loop.with_history_recall()
-            } else {
-                agent_loop
-            };
-            let agent_loop = match self.trace_reporter {
-                Some(reporter) => agent_loop.with_trace_reporter(reporter),
-                None => agent_loop,
-            };
-            let agent_loop = match self.skills {
-                Some(skills) => agent_loop.with_skills(skills),
-                None => agent_loop,
-            };
-            Backend::Loop(agent_loop)
+        let backend = Backend {
+            engine: self.engine,
+            profile: self.profile,
+            clock: self.clock,
         };
         let worker = tokio::spawn(run_thread_loop(submission_rx, recorder, backend));
 
@@ -362,20 +291,12 @@ pub struct TapestryThread {
 }
 
 impl TapestryThread {
+    /// Shortcut for a thread backed by a minimal [`AgentEngine`] over `model`
+    /// and `tools`: default configuration, the built-in `"react"` agent, no
+    /// skills, middleware or MCP servers. Use [`AgentEngine::builder`] and
+    /// [`AgentEngine::thread_builder`] for anything more.
     pub fn builder(model: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> ThreadBuilder {
-        ThreadBuilder {
-            model: Some(model),
-            tools: Some(tools),
-            clock: Arc::new(SystemClock),
-            store: Arc::new(InMemoryEventStore::new()),
-            agent_loop: None,
-            trace_reporter: None,
-            history_recall: false,
-            namespace: None,
-            skills: None,
-            engine: None,
-            engine_profile: None,
-        }
+        ThreadBuilder::from_engine(AgentEngine::from_registry(model, tools), None)
     }
 
     pub fn spawn(model: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> (Self, ThreadHandle) {
@@ -411,15 +332,12 @@ impl TapestryThread {
     }
 }
 
-/// Which turn-driving mechanism a thread uses: the legacy fixed
-/// [`AgentLoop`], or a shared [`AgentEngine`] resolved fresh every turn.
-enum Backend {
-    Loop(AgentLoop),
-    Engine {
-        engine: Arc<AgentEngine>,
-        profile: Option<String>,
-        clock: Arc<dyn Clock>,
-    },
+/// The thread's turn driver: a shared [`AgentEngine`], resolved fresh every
+/// turn for the thread's optional profile.
+struct Backend {
+    engine: Arc<AgentEngine>,
+    profile: Option<String>,
+    clock: Arc<dyn Clock>,
 }
 
 async fn run_thread_loop(
@@ -469,40 +387,25 @@ async fn process_submission(
                     "memory compression requires 0 < target_bytes < trigger_bytes".into(),
                 ));
             }
-            match backend {
-                Backend::Loop(_) => {
-                    if session.configured {
-                        session.config.apply_settings(&settings);
-                    } else {
-                        let mut config = session.config.clone();
-                        config.apply_settings(&settings);
-                        let thread_id = recorder.thread_id();
-                        recorder
-                            .record(EventMsg::SessionConfigured(SessionConfiguredEvent {
-                                thread_id,
-                                model: config.model.clone(),
-                            }))
-                            .await?;
-                        session.config = config;
-                        session.configured = true;
-                    }
-                }
-                Backend::Engine {
-                    engine, profile, ..
-                } => {
-                    merge_settings(&mut session.settings, &settings);
-                    if !session.configured {
-                        let resources = engine.resolve(profile.as_deref(), &session.settings)?;
-                        let thread_id = recorder.thread_id();
-                        recorder
-                            .record(EventMsg::SessionConfigured(SessionConfiguredEvent {
-                                thread_id,
-                                model: resources.config.model.clone(),
-                            }))
-                            .await?;
-                        session.configured = true;
-                    }
-                }
+            if session.configured {
+                merge_settings(&mut session.settings, &settings);
+            } else {
+                // Commit the first settings only once `SessionConfigured` is
+                // recorded, so a failed confirmation can be retried cleanly.
+                let mut merged = session.settings.clone();
+                merge_settings(&mut merged, &settings);
+                let resources = backend
+                    .engine
+                    .resolve(backend.profile.as_deref(), &merged)?;
+                let thread_id = recorder.thread_id();
+                recorder
+                    .record(EventMsg::SessionConfigured(SessionConfiguredEvent {
+                        thread_id,
+                        model: resources.config.model.clone(),
+                    }))
+                    .await?;
+                session.settings = merged;
+                session.configured = true;
             }
         }
         Command::Interrupt => {
@@ -538,36 +441,20 @@ async fn process_submission(
                 session_id: recorder.thread_id(),
                 task_id: turn_id,
             };
-            let run_result = match backend {
-                Backend::Loop(agent_loop) => {
-                    ACTIVE_TURN
-                        .scope(
-                            identity,
-                            agent_loop.forward(recorder, turn_id, content, name, &session.config),
-                        )
-                        .await
-                }
-                Backend::Engine {
-                    engine,
-                    profile,
-                    clock,
-                } => {
-                    ACTIVE_TURN
-                        .scope(
-                            identity,
-                            engine.forward(
-                                recorder,
-                                turn_id,
-                                content,
-                                name,
-                                profile.as_deref(),
-                                &session.settings,
-                                clock.as_ref(),
-                            ),
-                        )
-                        .await
-                }
-            };
+            let run_result = ACTIVE_TURN
+                .scope(
+                    identity,
+                    backend.engine.forward(
+                        recorder,
+                        turn_id,
+                        content,
+                        name,
+                        backend.profile.as_deref(),
+                        &session.settings,
+                        backend.clock.as_ref(),
+                    ),
+                )
+                .await;
             session.active_turn.take();
             run_result?;
         }
@@ -590,17 +477,32 @@ mod tests {
     use super::*;
     use crate::agent::{Agent, ReactAgent, StepOutput, TurnOutcome, TurnStep};
     use crate::clock::FixedClock;
+    use crate::config::ThreadConfig;
     use crate::formatter::prompt::render_system_reminder;
     use crate::formatter::{Formatter, OpenAiFormatter};
     use crate::middleware::{HookCtx, Middleware, ToolDecision};
     use crate::model::MockLlm;
-    use crate::skills::{Skill, Skills, LOAD_SKILL_TOOL_NAME};
+    use crate::skills::{Skill, LOAD_SKILL_TOOL_NAME};
     use crate::store::testing::FlakyStore;
     use crate::store::NewEvent;
     use crate::tool::{EchoTool, ToolRegistry};
 
     fn request_history(request: &ModelRequest) -> Vec<ConversationItem> {
         OpenAiFormatter.events_to_items(&request.events)
+    }
+
+    /// Builds an engine over `test_tools()` and returns a builder for one
+    /// thread on it.
+    async fn engine_thread(
+        model: Arc<dyn Llm>,
+        configure: impl FnOnce(crate::AgentEngineBuilder) -> crate::AgentEngineBuilder,
+    ) -> ThreadBuilder {
+        configure(AgentEngine::builder(model).tool_registry(&test_tools()))
+            .build()
+            .await
+            .unwrap()
+            .thread_builder(None)
+            .unwrap()
     }
 
     fn test_tools() -> Arc<ToolRegistry> {
@@ -820,10 +722,10 @@ mod tests {
     #[tokio::test]
     async fn thread_builder_wires_skill_catalog_and_load_skill_tool_into_requests() {
         let model = Arc::new(RecordingModel::default());
-        let skills = Skills::new([Arc::new(DemoSkill) as Arc<dyn Skill>]).unwrap();
-        let (_thread, handle) = TapestryThread::builder(model.clone(), test_tools())
-            .with_skills(skills)
-            .spawn();
+        let (_thread, handle) =
+            engine_thread(model.clone(), |engine| engine.skill(Arc::new(DemoSkill)))
+                .await
+                .spawn();
         let mut c = Client::new(handle).await;
         c.configure().await;
         c.turn("hello", None).await;
@@ -1008,12 +910,13 @@ mod tests {
         drop(store);
 
         let store = Arc::new(crate::SqliteEventStore::open(&path).await.unwrap());
-        let (_thread, handle) = TapestryThread::builder(Arc::new(RecallModel), test_tools())
-            .event_store(store)
-            .with_history_recall()
-            .resume(thread_id)
-            .await
-            .unwrap();
+        let (_thread, handle) =
+            engine_thread(Arc::new(RecallModel), |engine| engine.with_history_recall())
+                .await
+                .event_store(store)
+                .resume(thread_id)
+                .await
+                .unwrap();
         let mut client = Client::after(handle, warning.log_position).await;
         assert_eq!(
             client.configure().await[0].log_position,
@@ -1351,15 +1254,13 @@ mod tests {
     #[tokio::test]
     async fn after_step_errors_are_recorded_for_the_submission() {
         let model: Arc<dyn Llm> = Arc::new(MockLlm);
-        let agent = AgentLoop::new(model.clone(), test_tools()).with_middleware(Arc::new(
-            ThreadMiddleware {
-                tool_calls: Arc::new(AtomicUsize::new(0)),
-                fail_before_model: false,
-                fail_after_step: true,
-            },
-        ));
-        let (_thread, handle) = TapestryThread::builder(model, test_tools())
-            .agent_loop(agent)
+        let middleware = Arc::new(ThreadMiddleware {
+            tool_calls: Arc::new(AtomicUsize::new(0)),
+            fail_before_model: false,
+            fail_after_step: true,
+        });
+        let (_thread, handle) = engine_thread(model, |engine| engine.middleware(middleware))
+            .await
             .spawn();
         let mut client = Client::new(handle.clone()).await;
         client.configure_without_time_context().await;
@@ -1398,15 +1299,13 @@ mod tests {
     async fn middleware_state_persists_across_turns_without_extra_events() {
         let model: Arc<dyn Llm> = Arc::new(RecordingModel::default());
         let tool_calls = Arc::new(AtomicUsize::new(0));
-        let agent = AgentLoop::new(model.clone(), test_tools()).with_middleware(Arc::new(
-            ThreadMiddleware {
-                tool_calls: tool_calls.clone(),
-                fail_before_model: false,
-                fail_after_step: false,
-            },
-        ));
-        let (_thread, handle) = TapestryThread::builder(model, test_tools())
-            .agent_loop(agent)
+        let middleware = Arc::new(ThreadMiddleware {
+            tool_calls: tool_calls.clone(),
+            fail_before_model: false,
+            fail_after_step: false,
+        });
+        let (_thread, handle) = engine_thread(model, |engine| engine.middleware(middleware))
+            .await
             .spawn();
         let mut client = Client::new(handle).await;
         client.configure_without_time_context().await;
@@ -1461,18 +1360,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn thread_uses_custom_forward_from_agent_loop_factory() {
+    async fn thread_uses_custom_forward_from_engine_agent_kind() {
         let model: Arc<dyn Llm> = Arc::new(MockLlm);
-        let loop_with_policy = AgentLoop::new(model.clone(), test_tools()).with_agent_factory(
-            |model, tools, middlewares, skills, _| {
-                Box::new(ThreadPolicy {
-                    deps: ReactAgent::new(model, tools, middlewares, skills),
-                })
-            },
-        );
-        let (_thread, handle) = TapestryThread::builder(model, test_tools())
-            .agent_loop(loop_with_policy)
-            .spawn();
+        let (_thread, handle) = engine_thread(model, |engine| {
+            engine.agent_kind(
+                crate::REACT_AGENT_KIND,
+                |model, tools, middlewares, skills, _| {
+                    Box::new(ThreadPolicy {
+                        deps: ReactAgent::new(model, tools, middlewares, skills),
+                    })
+                },
+            )
+        })
+        .await
+        .spawn();
         let mut client = Client::new(handle.clone()).await;
         client.configure_without_time_context().await;
         let submission = handle

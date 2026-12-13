@@ -26,7 +26,6 @@ pub mod telemetry;
 pub mod thread;
 pub mod tool;
 
-pub use agent::AgentLoop;
 pub use agent::{
     Agent, AgentFactory, ReactAgent, ReasoningOutput, StepOutput, StreamedMessage, TurnContext,
     TurnOutcome, TurnStep,

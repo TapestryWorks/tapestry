@@ -245,25 +245,21 @@ files are read at registration, and changes take effect on the next run.
 Each `SKILL.md` may be up to 1 MiB.
 Any further file reads or script execution use the tools enabled for the agent.
 
-Library consumers register skills through `Skills`, the single validation
-point for both file-backed and in-memory skills, then share it either with an
-`AgentEngineBuilder` (recommended; see below) or directly with a
-`ThreadBuilder`/`AgentLoop`:
+Library consumers register skills on an `AgentEngineBuilder` (see below);
+`build` validates them through `Skills`, the single validation point for both
+file-backed and in-memory skills:
 
 ```rust
 use std::sync::Arc;
-use tapestry_core::{CoreError, FileSkill, Skill, Skills};
+use tapestry_core::{AgentEngineBuilder, CoreError, FileSkill};
 
-fn load_skills() -> Result<Skills, CoreError> {
+fn with_skills(engine: AgentEngineBuilder) -> Result<AgentEngineBuilder, CoreError> {
     let review = FileSkill::read(".agents/skills/code-review")?;
-    Skills::new(vec![Arc::new(review) as Arc<dyn Skill>])
+    Ok(engine.skill(Arc::new(review)))
 }
 ```
 
-Pass the `Skills` to `AgentEngineBuilder::skill`/`skills` (built from raw
-`Skill` instances; the engine owns validation) to make it part of an engine's
-shared pool, or to `ThreadBuilder::with_skills` to wire a single thread's
-`AgentLoop` directly. See the [Agent Skills specification](https://agentskills.io/specification)
+See the [Agent Skills specification](https://agentskills.io/specification)
 for the `SKILL.md` format.
 
 ### Build an agent with `AgentEngine`
@@ -315,19 +311,19 @@ which fails immediately if that profile doesn't exist. Run
 runnable version of this example, including configuring the thread and
 reading its event log.
 
-`TapestryThread::spawn(model, tools)`/`TapestryThread::builder` and `AgentLoop`
-remain fully supported as a lower-level, fixed-configuration path — they are
-not deprecated — but don't get engine-level tool filtering, profiles, or
-config hot reload; `with_skills`, `with_history_recall` and `trace_reporter`
-on `ThreadBuilder` only apply to that legacy path, not to a thread created
-from `AgentEngine::thread_builder` (set the equivalent methods on
-`AgentEngineBuilder` instead).
+`AgentEngine` is the only turn driver. `TapestryThread::spawn(model, tools)`/
+`TapestryThread::builder` remain as shortcuts for a minimal engine over that
+model and `ToolRegistry` (default config, `"react"`, no skills, middleware or
+MCP). Skills, history recall (`with_history_recall`), tracing
+(`trace_reporter`), middleware (`middleware(s)`) and custom agent
+implementations (`agent_kind`) are configured on `AgentEngineBuilder`;
+`tool_registry` adds every tool from an existing `ToolRegistry`.
 
 ### Register MCP tools
 
 Register each MCP server either with an `AgentEngineBuilder` (recommended,
 connected during `AgentEngineBuilder::build`) or directly on a `ToolRegistry`
-with `connect_mcp` for the lower-level `ThreadBuilder`/`AgentLoop` path. Use a
+with `connect_mcp` for the `TapestryThread::builder(model, tools)` shortcut. Use a
 distinct name for each server.
 
 ```rust

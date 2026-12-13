@@ -2,13 +2,14 @@
 //! pool, named agent implementations and middleware, with a hot-swappable
 //! [`EngineConfig`] resolved fresh for every turn.
 //!
-//! This is additive: [`crate::AgentLoop`] and [`crate::ThreadBuilder`] keep
-//! working exactly as before. [`AgentEngine::thread_builder`] gives threads
-//! an alternative, engine-backed path.
+//! The engine is the only turn driver: every thread, including the
+//! [`crate::TapestryThread::builder`] shortcut, runs its turns through
+//! [`AgentEngine`] and the shared `turn::drive_turn` kernel.
 
 mod agent_engine;
 mod engine_config;
 mod tool_filter;
+pub(crate) mod turn;
 
 pub use agent_engine::{
     AgentEngine, AgentEngineBuilder, TurnResources, FRAMEWORK_TOOL_NAMES, REACT_AGENT_KIND,

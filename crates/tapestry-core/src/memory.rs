@@ -307,7 +307,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        AgentLoop, EventStore, EventSubscription, HookCtx, InMemoryEventStore, Llm, Middleware,
+        AgentEngine, EventStore, EventSubscription, HookCtx, InMemoryEventStore, Llm, Middleware,
         MockLlm, TapestryThread, ThreadHandle, ToolRegistry,
     };
 
@@ -587,12 +587,12 @@ mod tests {
     async fn oversized_history_is_summarized_in_bounded_batches_with_model_hooks() {
         let model = Arc::new(SummaryModel::default());
         let middleware = Arc::new(SummaryHook::default());
-        let tools = Arc::new(ToolRegistry::new());
-        let agent =
-            AgentLoop::new(model.clone(), tools.clone()).with_middleware(middleware.clone());
-        let (_thread, handle) = TapestryThread::builder(model.clone(), tools)
-            .agent_loop(agent)
-            .spawn();
+        let engine = AgentEngine::builder(model.clone())
+            .middleware(middleware.clone())
+            .build()
+            .await
+            .unwrap();
+        let (_thread, handle) = engine.thread_builder(None).unwrap().spawn();
         let mut events = handle.subscribe(0).await.unwrap();
         configure_llm(&handle, &mut events).await;
 
