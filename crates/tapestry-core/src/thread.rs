@@ -482,7 +482,7 @@ mod tests {
     use crate::formatter::{Formatter, OpenAiFormatter};
     use crate::middleware::{HookCtx, Middleware, ToolDecision};
     use crate::model::MockLlm;
-    use crate::skills::{Skill, LOAD_SKILL_TOOL_NAME};
+    use crate::skill::{Skill, LOAD_SKILL_TOOL_NAME};
     use crate::store::testing::FlakyStore;
     use crate::store::NewEvent;
     use crate::tool::{EchoTool, Tools};
@@ -1344,7 +1344,7 @@ mod tests {
             self.deps.middlewares()
         }
 
-        fn skills(&self) -> &Arc<crate::skills::Skills> {
+        fn skills(&self) -> &Arc<crate::skill::Skills> {
             self.deps.skills()
         }
 
@@ -1998,7 +1998,7 @@ mod tests {
             fn middlewares(&self) -> &[Arc<dyn crate::Middleware>] {
                 self.0.middlewares()
             }
-            fn skills(&self) -> &Arc<crate::skills::Skills> {
+            fn skills(&self) -> &Arc<crate::skill::Skills> {
                 self.0.skills()
             }
             async fn forward(

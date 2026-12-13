@@ -16,7 +16,7 @@ use crate::middleware::{AuxiliaryModelCall, HookCtx, Middleware, ToolDecision};
 use crate::model::Llm;
 use crate::recorder::Recorder;
 use crate::reminder::ReminderQueue;
-use crate::skills::Skills;
+use crate::skill::Skills;
 use crate::tool::Tools;
 
 /// What the turn driver should do next.

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::Agent;
-use crate::skills::Skills;
+use crate::skill::Skills;
 use crate::{Llm, Middleware, Tools};
 
 /// Default Agent implementation. ReAct scheduling is provided by

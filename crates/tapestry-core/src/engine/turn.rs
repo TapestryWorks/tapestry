@@ -12,7 +12,7 @@ use crate::middleware::Middleware;
 use crate::model::Llm;
 use crate::recall::RecallHistoryTool;
 use crate::recorder::Recorder;
-use crate::skills::Skills;
+use crate::skill::Skills;
 use crate::tool::Tools;
 
 use crate::agent::{AgentFactory, TurnContext};
@@ -88,7 +88,7 @@ mod tests {
     use crate::middleware::{HookCtx, ToolDecision};
     use crate::model::{MockLlm, ModelStream};
     use crate::projection::ConversationProjection;
-    use crate::skills::{Skill, LOAD_SKILL_TOOL_NAME};
+    use crate::skill::{Skill, LOAD_SKILL_TOOL_NAME};
     use crate::store::testing::FlakyStore;
     use crate::store::{EventStore, InMemoryEventStore};
     use crate::tool::{EchoTool, Tool};
@@ -619,7 +619,7 @@ mod tests {
             self.deps.middlewares()
         }
 
-        fn skills(&self) -> &Arc<crate::skills::Skills> {
+        fn skills(&self) -> &Arc<crate::skill::Skills> {
             self.deps.skills()
         }
 
@@ -673,7 +673,7 @@ mod tests {
             self.0.middlewares()
         }
 
-        fn skills(&self) -> &Arc<crate::skills::Skills> {
+        fn skills(&self) -> &Arc<crate::skill::Skills> {
             self.0.skills()
         }
 

@@ -19,7 +19,7 @@ use crate::model::Llm;
 use crate::personal_memory::EXTRACT_PERSONAL_MEMORY_TOOL_NAME;
 use crate::recall::RECALL_HISTORY_TOOL_NAME;
 use crate::recorder::Recorder;
-use crate::skills::{Skill, Skills, LOAD_SKILL_TOOL_NAME};
+use crate::skill::{Skill, Skills, LOAD_SKILL_TOOL_NAME};
 use crate::telemetry::TraceReporter;
 use crate::tool::{Tool, Tools};
 
@@ -874,7 +874,7 @@ mod tests {
             self.0.middlewares()
         }
 
-        fn skills(&self) -> &Arc<crate::skills::Skills> {
+        fn skills(&self) -> &Arc<crate::skill::Skills> {
             self.0.skills()
         }
 

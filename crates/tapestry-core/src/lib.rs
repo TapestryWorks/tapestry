@@ -18,7 +18,7 @@ mod recall;
 pub mod recorder;
 mod reminder;
 mod session;
-pub mod skills;
+pub mod skill;
 pub mod store;
 pub mod telemetry;
 pub mod thread;
@@ -59,7 +59,7 @@ pub use model::genai::{
 pub use model::{OpenAiChatModel, OpenAiResponseModel};
 pub use recall::RECALL_HISTORY_TOOL_NAME;
 pub use recorder::Recorder;
-pub use skills::{FileSkill, Skill, Skills, LOAD_SKILL_TOOL_NAME};
+pub use skill::{FileSkill, Skill, Skills, LOAD_SKILL_TOOL_NAME};
 pub use store::{
     EventStore, EventSubscription, InMemoryEventStore, NamespacedEventStore, NewEvent,
     SessionLease, SqliteEventStore, SubscriptionSource,
@@ -95,7 +95,7 @@ mod compatibility_tests {
             std::sync::Arc::new(crate::MockLlm),
             std::sync::Arc::new(crate::Tools::new()),
             Vec::new(),
-            std::sync::Arc::new(crate::skills::Skills::default()),
+            std::sync::Arc::new(crate::skill::Skills::default()),
         );
         let _: &dyn crate::Agent = &agent;
         let _: &dyn crate::agent::agent_trait::Agent = &agent;
