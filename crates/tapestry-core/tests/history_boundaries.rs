@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tapestry_core::projection::ConversationProjection;
 use tapestry_core::store::{EventStore, EventSubscription, InMemoryEventStore, SqliteEventStore};
-use tapestry_core::{CoreError, Llm, MockLlm, TapestryThread, ThreadHandle, ToolRegistry};
+use tapestry_core::{CoreError, Llm, MockLlm, TapestryThread, ThreadHandle, Tools};
 use tapestry_protocol::{
     Command, Event, EventMsg, MemoryCompression, MemoryCompressionMode, ModelRequest,
     ModelResponse, SubmissionId, ThreadId, ThreadSettings,
@@ -47,7 +47,7 @@ async fn assert_replay<S: EventStore + 'static>(
 ) {
     let session = ThreadId::new();
     let (thread, handle, first_turn) =
-        TapestryThread::builder(Arc::new(MockLlm), Arc::new(ToolRegistry::new()))
+        TapestryThread::builder(Arc::new(MockLlm), Arc::new(Tools::new()))
             .event_store(writer)
             .start_session(
                 Some(session),
@@ -92,12 +92,11 @@ async fn assert_replay<S: EventStore + 'static>(
 
     let reader = open_reader.await;
     let model = Arc::new(RecordingModel::default());
-    let (thread, handle, cursor) =
-        TapestryThread::builder(model.clone(), Arc::new(ToolRegistry::new()))
-            .event_store(reader.clone())
-            .prepare_session(Some(session), None)
-            .await
-            .unwrap();
+    let (thread, handle, cursor) = TapestryThread::builder(model.clone(), Arc::new(Tools::new()))
+        .event_store(reader.clone())
+        .prepare_session(Some(session), None)
+        .await
+        .unwrap();
     assert_eq!(cursor, last_position);
     let mut live = handle.subscribe(cursor).await.unwrap();
     // A fresh compaction could hide a failure to restore the saved checkpoint.

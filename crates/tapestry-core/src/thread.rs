@@ -18,7 +18,7 @@ use crate::recorder::Recorder;
 use crate::session;
 use crate::store::port::{EventStore, EventSubscription, SessionLease};
 use crate::store::{InMemoryEventStore, NamespacedEventStore};
-use crate::tool::ToolRegistry;
+use crate::tool::Tools;
 
 /// Routing identity shared by an agent and the agents it invokes in one turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -295,17 +295,17 @@ impl TapestryThread {
     /// and `tools`: default configuration, the built-in `"react"` agent, no
     /// skills, middleware or MCP servers. Use [`AgentEngine::builder`] and
     /// [`AgentEngine::thread_builder`] for anything more.
-    pub fn builder(model: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> ThreadBuilder {
-        ThreadBuilder::from_engine(AgentEngine::from_registry(model, tools), None)
+    pub fn builder(model: Arc<dyn Llm>, tools: Arc<Tools>) -> ThreadBuilder {
+        ThreadBuilder::from_engine(AgentEngine::minimal(model, tools), None)
     }
 
-    pub fn spawn(model: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> (Self, ThreadHandle) {
+    pub fn spawn(model: Arc<dyn Llm>, tools: Arc<Tools>) -> (Self, ThreadHandle) {
         Self::builder(model, tools).spawn()
     }
 
     pub fn spawn_with_clock(
         model: Arc<dyn Llm>,
-        tools: Arc<ToolRegistry>,
+        tools: Arc<Tools>,
         clock: Arc<dyn Clock>,
     ) -> (Self, ThreadHandle) {
         Self::builder(model, tools).clock(clock).spawn()
@@ -485,7 +485,7 @@ mod tests {
     use crate::skills::{Skill, LOAD_SKILL_TOOL_NAME};
     use crate::store::testing::FlakyStore;
     use crate::store::NewEvent;
-    use crate::tool::{EchoTool, ToolRegistry};
+    use crate::tool::{EchoTool, Tools};
 
     fn request_history(request: &ModelRequest) -> Vec<ConversationItem> {
         OpenAiFormatter.events_to_items(&request.events)
@@ -505,8 +505,8 @@ mod tests {
             .unwrap()
     }
 
-    fn test_tools() -> Arc<ToolRegistry> {
-        let mut registry = ToolRegistry::new();
+    fn test_tools() -> Arc<Tools> {
+        let mut registry = Tools::new();
         registry.register(Arc::new(EchoTool));
         Arc::new(registry)
     }
@@ -1336,7 +1336,7 @@ mod tests {
             self.deps.model()
         }
 
-        fn tools(&self) -> &Arc<crate::ToolRegistry> {
+        fn tools(&self) -> &Arc<crate::Tools> {
             self.deps.tools()
         }
 
@@ -1992,7 +1992,7 @@ mod tests {
             fn model(&self) -> &Arc<dyn Llm> {
                 self.0.model()
             }
-            fn tools(&self) -> &Arc<crate::ToolRegistry> {
+            fn tools(&self) -> &Arc<crate::Tools> {
                 self.0.tools()
             }
             fn middlewares(&self) -> &[Arc<dyn crate::Middleware>] {
@@ -2067,7 +2067,7 @@ mod managed_session_tests {
     use tapestry_protocol::ThreadSettings;
 
     fn builder(store: Arc<dyn EventStore>, agent: &str) -> ThreadBuilder {
-        TapestryThread::builder(Arc::new(MockLlm), Arc::new(ToolRegistry::new()))
+        TapestryThread::builder(Arc::new(MockLlm), Arc::new(Tools::new()))
             .event_store(store)
             .agent_namespace(agent)
     }

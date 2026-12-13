@@ -102,7 +102,7 @@ callers can use task IDs to access their tasks and receive an empty task list.
 For shared deployments, mount `tapestry_server::router` behind trusted Axum
 authentication middleware that inserts an `A2aTaskPrincipal` request extension
 for each verified caller. Task access and listing are scoped to that principal.
-The router accepts a custom `ModelClient` and `ToolRegistry` when embedded.
+The router accepts a custom `ModelClient` and `Tools` when embedded.
 
 ### Run an agent from the command line
 
@@ -313,26 +313,26 @@ reading its event log.
 
 `AgentEngine` is the only turn driver. `TapestryThread::spawn(model, tools)`/
 `TapestryThread::builder` remain as shortcuts for a minimal engine over that
-model and `ToolRegistry` (default config, `"react"`, no skills, middleware or
+model and `Tools` (default config, `"react"`, no skills, middleware or
 MCP). Skills, history recall (`with_history_recall`), tracing
 (`trace_reporter`), middleware (`middleware(s)`) and custom agent
 implementations (`agent_kind`) are configured on `AgentEngineBuilder`;
-`tool_registry` adds every tool from an existing `ToolRegistry`.
+`tool_registry` adds every tool from an existing `Tools`.
 
 ### Register MCP tools
 
 Register each MCP server either with an `AgentEngineBuilder` (recommended,
-connected during `AgentEngineBuilder::build`) or directly on a `ToolRegistry`
+connected during `AgentEngineBuilder::build`) or directly on a `Tools`
 with `connect_mcp` for the `TapestryThread::builder(model, tools)` shortcut. Use a
 distinct name for each server.
 
 ```rust
 use std::sync::Arc;
-use tapestry_core::{connect_mcp, CoreError, McpServer, RmcpServer, McpTransport, ToolRegistry};
+use tapestry_core::{connect_mcp, CoreError, McpServer, RmcpServer, McpTransport, Tools};
 use tokio::process::Command;
 
-async fn setup_tools() -> Result<ToolRegistry, CoreError> {
-    let mut tools = ToolRegistry::new();
+async fn setup_tools() -> Result<Tools, CoreError> {
+    let mut tools = Tools::new();
 
     let local = RmcpServer::new("local", McpTransport::Stdio(Command::new("my-mcp-server")));
     connect_mcp(&local, &mut tools).await?;
@@ -467,12 +467,12 @@ for the recommended, resource-pool path):
 
 ```rust
 use std::sync::Arc;
-use tapestry_core::{EchoTool, MockLlm, TapestryThread, ToolRegistry};
+use tapestry_core::{EchoTool, MockLlm, TapestryThread, Tools};
 use tapestry_protocol::{Command, EventMsg, ThreadSettings};
 
 #[tokio::main]
 async fn main() {
-    let mut tools = ToolRegistry::new();
+    let mut tools = Tools::new();
     tools.register(Arc::new(EchoTool));
 
     let (_thread, handle) = TapestryThread::spawn(
@@ -579,13 +579,13 @@ is called. Shell output is JSON with `stdout`, `stderr`, `exit_code`,
 Nonzero exits, invalid arguments, IO errors, and timeouts return failed tool
 results so the model can respond to them. Standard input is closed.
 
-Library users retain an empty `ToolRegistry::new()` by default. Enable only the
+Library users retain an empty `Tools::new()` by default. Enable only the
 needed capabilities, or use `BuiltinToolsConfig::all(working_directory)`:
 
 ```rust
-use tapestry_core::{BuiltinToolsConfig, ToolRegistry};
+use tapestry_core::{BuiltinToolsConfig, Tools};
 
-let mut tools = ToolRegistry::new();
+let mut tools = Tools::new();
 BuiltinToolsConfig {
     working_directory: std::env::current_dir().expect("working directory"),
     read_file: true,

@@ -238,7 +238,7 @@ impl Skills {
         Self { skills }
     }
 
-    /// `load_skill`, ready to register in a [`ToolRegistry`](crate::ToolRegistry).
+    /// `load_skill`, ready to register in a [`Tools`](crate::Tools).
     /// `None` when the collection is empty.
     pub fn load_skill_tool(&self) -> Option<Arc<dyn Tool>> {
         if self.skills.is_empty() {

@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use tapestry_adapter_agui::{AguiAdapter, AguiEvent};
-use tapestry_core::{EchoTool, MockLlm, TapestryThread, ToolRegistry};
+use tapestry_core::{EchoTool, MockLlm, TapestryThread, Tools};
 use tapestry_protocol::{Command, EventAdapter, ThreadSettings};
 
 #[tokio::test]
 async fn mock_tool_turn_maps_the_complete_event_log_to_agui() {
-    let mut tools = ToolRegistry::new();
+    let mut tools = Tools::new();
     tools.register(Arc::new(EchoTool));
     let (_thread, handle) = TapestryThread::spawn(Arc::new(MockLlm), Arc::new(tools));
     let mut subscription = handle.subscribe(0).await.unwrap();

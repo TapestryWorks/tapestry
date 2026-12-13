@@ -21,7 +21,7 @@ use crate::recall::RECALL_HISTORY_TOOL_NAME;
 use crate::recorder::Recorder;
 use crate::skills::{Skill, Skills, LOAD_SKILL_TOOL_NAME};
 use crate::telemetry::TraceReporter;
-use crate::tool::{Tool, ToolRegistry};
+use crate::tool::{Tool, Tools};
 
 #[cfg(test)]
 use super::engine_config::AgentProfile;
@@ -48,7 +48,7 @@ pub const REACT_AGENT_KIND: &str = "react";
 pub struct TurnResources {
     pub config: ThreadConfig,
     pub model: Arc<dyn Llm>,
-    pub tools: Arc<ToolRegistry>,
+    pub tools: Arc<Tools>,
     pub middlewares: Vec<Arc<dyn Middleware>>,
     pub skills: Arc<Skills>,
     pub factory: AgentFactory,
@@ -60,7 +60,7 @@ pub struct TurnResources {
 /// that calls [`AgentEngine::resolve`].
 pub struct AgentEngine {
     llm: Arc<dyn Llm>,
-    tools: Arc<ToolRegistry>,
+    tools: Arc<Tools>,
     skills: Arc<Skills>,
     agent_kinds: BTreeMap<String, AgentFactory>,
     middlewares: Vec<Arc<dyn Middleware>>,
@@ -74,12 +74,12 @@ impl AgentEngine {
         AgentEngineBuilder::new(llm)
     }
 
-    /// Minimal engine around a ready-made registry: default configuration,
+    /// Minimal engine around a ready-made [`Tools`] set: default configuration,
     /// built-in `"react"` agent, no skills, middleware or MCP servers. Backs
     /// the infallible [`crate::TapestryThread::builder`] shortcut, so it keeps
     /// that API's "last registration wins" semantics and skips the builder's
     /// reserved/duplicate name checks.
-    pub(crate) fn from_registry(llm: Arc<dyn Llm>, tools: Arc<ToolRegistry>) -> Arc<Self> {
+    pub(crate) fn minimal(llm: Arc<dyn Llm>, tools: Arc<Tools>) -> Arc<Self> {
         let builder = AgentEngineBuilder::new(llm);
         Arc::new(AgentEngine {
             llm: builder.llm,
@@ -160,7 +160,7 @@ impl AgentEngine {
             tool_filter = tool_filter.merged(&profile.tool_filters);
             skill_filter = skill_filter.merged(&profile.skill_filters);
         }
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         for name in self.tool_names() {
             if !tool_filter.allows(&name) {
                 continue;
@@ -330,7 +330,7 @@ impl AgentEngineBuilder {
 
     /// Add every tool from `registry`, as if each were passed to
     /// [`AgentEngineBuilder::tool`].
-    pub fn tool_registry(mut self, registry: &ToolRegistry) -> Self {
+    pub fn tool_registry(mut self, registry: &Tools) -> Self {
         for spec in registry.specs() {
             if let Some(tool) = registry.get(&spec.name) {
                 self.tools.push(tool);
@@ -361,7 +361,7 @@ impl AgentEngineBuilder {
         name: impl Into<String>,
         factory: impl Fn(
                 Arc<dyn Llm>,
-                Arc<ToolRegistry>,
+                Arc<Tools>,
                 Vec<Arc<dyn Middleware>>,
                 Arc<Skills>,
                 &ThreadConfig,
@@ -426,8 +426,8 @@ impl AgentEngineBuilder {
         self.assemble(registry, skills)
     }
 
-    fn local_registry(&self) -> Result<ToolRegistry, CoreError> {
-        let mut registry = ToolRegistry::new();
+    fn local_registry(&self) -> Result<Tools, CoreError> {
+        let mut registry = Tools::new();
         for tool in &self.tools {
             let name = tool.name();
             if FRAMEWORK_TOOL_NAMES.contains(&name) {
@@ -445,11 +445,7 @@ impl AgentEngineBuilder {
         Ok(registry)
     }
 
-    fn assemble(
-        self,
-        registry: ToolRegistry,
-        skills: Skills,
-    ) -> Result<Arc<AgentEngine>, CoreError> {
+    fn assemble(self, registry: Tools, skills: Skills) -> Result<Arc<AgentEngine>, CoreError> {
         let known_kinds: Vec<&str> = self.agent_kinds.keys().map(String::as_str).collect();
         self.config.validate(&known_kinds)?;
 
@@ -872,7 +868,7 @@ mod tests {
             self.0.model()
         }
 
-        fn tools(&self) -> &Arc<crate::ToolRegistry> {
+        fn tools(&self) -> &Arc<crate::Tools> {
             self.0.tools()
         }
 

@@ -17,7 +17,7 @@ use crate::model::Llm;
 use crate::recorder::Recorder;
 use crate::reminder::ReminderQueue;
 use crate::skills::Skills;
-use crate::tool::ToolRegistry;
+use crate::tool::Tools;
 
 /// What the turn driver should do next.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,7 +314,7 @@ pub struct ReasoningOutput {
 pub trait Agent: Send + Sync {
     fn model(&self) -> &Arc<dyn Llm>;
 
-    fn tools(&self) -> &Arc<ToolRegistry>;
+    fn tools(&self) -> &Arc<Tools>;
 
     fn middlewares(&self) -> &[Arc<dyn Middleware>];
 
@@ -727,7 +727,7 @@ pub trait Agent: Send + Sync {
 pub type AgentFactory = Arc<
     dyn Fn(
             Arc<dyn Llm>,
-            Arc<ToolRegistry>,
+            Arc<Tools>,
             Vec<Arc<dyn Middleware>>,
             Arc<Skills>,
             &ThreadConfig,
@@ -746,7 +746,7 @@ mod tests {
     use crate::clock::FixedClock;
     use crate::model::MockLlm;
     use crate::store::InMemoryEventStore;
-    use crate::tool::ToolRegistry;
+    use crate::tool::Tools;
 
     #[test]
     fn context_consumes_initial_plan_and_pending_tool_calls_once() {
@@ -857,7 +857,7 @@ mod tests {
         };
         let mut agent = crate::agent::ReactAgent::new(
             Arc::new(MockLlm),
-            Arc::new(ToolRegistry::new()),
+            Arc::new(Tools::new()),
             Vec::new(),
             Arc::new(Skills::default()),
         );

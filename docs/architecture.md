@@ -151,7 +151,7 @@ On restart, reopen the same file and call `resume(thread_id).await?` in place of
 | provider integrations | `tapestry-core::model::genai` | Provider configuration, request/response mapping, and the genai-backed `GenaiModelClient` |
 | prompt rendering | `tapestry-core::formatter::utils` | `render_user`, `render_environment_context`, `render_system_reminder` |
 | config / session settings | `tapestry-core::config` + `ThreadSettings` | Sparse overrides |
-| tool execution | `tapestry-core::tool`, `tapestry-core::builtin_tools`, `tapestry-protocol::tool` | `Tool` trait, `ToolRegistry`; `ToolSpec`, `ToolCall`, `ToolResult` (protocol) |
+| tool execution | `tapestry-core::tool`, `tapestry-core::builtin_tools`, `tapestry-protocol::tool` | `Tool` trait, `Tools`; `ToolSpec`, `ToolCall`, `ToolResult` (protocol) |
 | agent skills | `tapestry-core::skills` | `Skill` trait, `FileSkill`, `Skills` collection, `load_skill` tool |
 | MCP tool servers | `tapestry-core::mcp` | `McpServer` trait, `RmcpServer`, `connect_mcp` |
 | (new in Tapestry) | `tapestry-core::engine` | `AgentEngine`, `AgentEngineBuilder`, `EngineConfig`, `AgentProfile`, `ToolFilter` — process-level resource pool and the only turn driver (`engine::turn::drive_turn`) |
@@ -204,7 +204,7 @@ The model step records `ModelRequestStarted`, flushes queued reminders, reads th
 
 After each successful model step and each execution of the pending tool calls, the scheduler computes a default next step and runs `after_step` with a read-only `StepOutput` and that mutable plan. Later middleware can replace a nonterminal plan. `Done` is locked when it is the default or first selected; later middleware still observes it but cannot change the termination or its outcome. Invalid transitions are runtime errors. If the selected model step does not execute its returned tool calls, the complete assistant message omits those calls, preserves text and records a warning with the ignored count. This avoids dangling calls in history.
 
-`AgentEngine::forward` starts turns: it resolves the turn's `TurnResources`, then the crate-private `engine::turn::drive_turn` records `TurnStarted`, the optional environment context and the user message, creates a fresh agent with the resolved `AgentFactory` (`Fn(Arc<dyn Llm>, Arc<ToolRegistry>, Vec<Arc<dyn Middleware>>, Arc<Skills>, &ThreadConfig) -> Box<dyn Agent>`, receiving the resolved model, tools, middleware and skills) and runs `forward_with_hooks`. Install custom agents with `AgentEngineBuilder::agent_kind` (registering under `REACT_AGENT_KIND` replaces the default) and select them per profile with `kind`.
+`AgentEngine::forward` starts turns: it resolves the turn's `TurnResources`, then the crate-private `engine::turn::drive_turn` records `TurnStarted`, the optional environment context and the user message, creates a fresh agent with the resolved `AgentFactory` (`Fn(Arc<dyn Llm>, Arc<Tools>, Vec<Arc<dyn Middleware>>, Arc<Skills>, &ThreadConfig) -> Box<dyn Agent>`, receiving the resolved model, tools, middleware and skills) and runs `forward_with_hooks`. Install custom agents with `AgentEngineBuilder::agent_kind` (registering under `REACT_AGENT_KIND` replaces the default) and select them per profile with `kind`.
 
 ### Middleware hooks
 
@@ -326,7 +326,7 @@ sequenceDiagram
     participant Loop as AgentEngine
     participant Agent
     participant Model as Llm
-    participant Tools as ToolRegistry
+    participant Tools as Tools
     participant MW as Middleware
 
     Client->>Thread: Command::UpdateSettings (first)
@@ -388,7 +388,7 @@ against `MockLlm`.
 > merged into the engine: its factory, middleware, skills, history recall and
 > tracing options live on `AgentEngineBuilder` (`agent_kind`, `middleware(s)`,
 > `skill(s)`, `with_history_recall`, `trace_reporter`; `tool_registry` adds an
-> existing `ToolRegistry`), and `ThreadBuilder::agent_loop`/`with_skills`/
+> existing `Tools`), and `ThreadBuilder::agent_loop`/`with_skills`/
 > `with_history_recall`/`trace_reporter` were removed.
 
 ### Resource pool
@@ -396,7 +396,7 @@ against `MockLlm`.
 `AgentEngine` holds, for the lifetime of the process:
 
 - one `Arc<dyn Llm>`
-- a shared `Arc<ToolRegistry>` built from every `AgentEngineBuilder::tool`/
+- a shared `Arc<Tools>` built from every `AgentEngineBuilder::tool`/
   `tools` call plus every tool discovered from each `AgentEngineBuilder::mcp_server`
   (connected once, during `build()`)
 - a shared `Arc<Skills>` built from every `AgentEngineBuilder::skill`/`skills` call
@@ -444,7 +444,7 @@ reload: it reads one `Arc<EngineConfig>` snapshot via `ArcSwap::load_full()` and
 uses it for the entire turn, so an `update_config` racing with an in-flight
 turn never changes that turn's view. `TurnResources { config, model, tools, middlewares, skills, factory }`
 bundles the merged `ThreadConfig`, a fresh set of resources (model, filtered
-`ToolRegistry`, skill subset, middleware), and the `AgentFactory` for the
+`Tools`, skill subset, middleware), and the `AgentFactory` for the
 profile's agent `kind` (`"react"` when unset).
 
 `AgentEngine::update_config(config)` validates the whole incoming

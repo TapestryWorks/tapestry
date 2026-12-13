@@ -19,7 +19,7 @@ use tokio::process::Command;
 use tokio::time::timeout;
 use url::Url;
 
-use crate::{CoreError, Tool, ToolRegistry};
+use crate::{CoreError, Tool, Tools};
 
 /// Transport for a server explicitly configured by the application.
 pub enum McpTransport {
@@ -212,7 +212,7 @@ impl McpServer for RmcpServer {
 /// leaves the registry intact.
 pub async fn connect_mcp(
     server: &dyn McpServer,
-    registry: &mut ToolRegistry,
+    registry: &mut Tools,
 ) -> Result<Vec<String>, CoreError> {
     let name = server.name();
     if name.is_empty() || name.len() > 32 || !name.chars().all(is_name_char) {
@@ -488,7 +488,7 @@ mod tests {
 
     #[tokio::test]
     async fn bearer_authentication_rejects_http_before_connecting() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         let server = RmcpServer::new(
             "remote",
             McpTransport::StreamableHttp {
@@ -573,7 +573,7 @@ mod tests {
             }
         });
 
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         let rmcp_server = RmcpServer::new(
             "remote",
             McpTransport::StreamableHttp {
@@ -661,7 +661,7 @@ mod tests {
             }
         });
 
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         let rmcp_server = RmcpServer::new(
             "remote",
             McpTransport::StreamableHttp {
@@ -785,7 +785,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_uses_the_same_registry_and_rejects_collisions_atomically() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         registry.register(Arc::new(EchoTool));
         let names = connect_mcp(&stdio_server(), &mut registry).await.unwrap();
         assert_eq!(names, ["mcp__local__a", "mcp__local__z"]);
@@ -793,7 +793,7 @@ mod tests {
         let call = ToolCall::new("stdio".into(), "mcp__local__z", json!({}));
 
         // Force a collision on the second discovered tool in another registry.
-        let mut other = ToolRegistry::new();
+        let mut other = Tools::new();
         other.register(tool.clone());
         let error = connect_mcp(&stdio_server(), &mut other).await.unwrap_err();
         assert!(error.to_string().contains("mcp__local__z"));
@@ -813,7 +813,7 @@ mod tests {
         command.args(["-c", "while IFS= read -r line; do :; done"]);
         let server = RmcpServer::new("stalled", McpTransport::Stdio(command))
             .with_timeout(Duration::from_millis(100));
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         let error = connect_mcp(&server, &mut registry).await.unwrap_err();
         assert!(error.to_string().contains("setup timed out"));
         assert!(registry.specs().is_empty());
@@ -834,7 +834,7 @@ mod tests {
             }
         }
 
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         let names = connect_mcp(&CustomServer, &mut registry).await.unwrap();
         assert_eq!(names, ["mcp__docs__echo"]);
         assert!(registry.get("echo").is_none());
@@ -864,7 +864,7 @@ mod tests {
             }
         }
 
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         let error = connect_mcp(
             &NeverConnects {
                 name: "my server",
@@ -928,7 +928,7 @@ mod tests {
             }
         }
 
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         let error = connect_mcp(
             &CollidingServer {
                 name: "m".repeat(32),

@@ -13,7 +13,7 @@ use crate::model::Llm;
 use crate::recall::RecallHistoryTool;
 use crate::recorder::Recorder;
 use crate::skills::Skills;
-use crate::tool::ToolRegistry;
+use crate::tool::Tools;
 
 use crate::agent::{AgentFactory, TurnContext};
 
@@ -29,7 +29,7 @@ pub(crate) async fn drive_turn(
     name: Option<String>,
     config: &ThreadConfig,
     model: Arc<dyn Llm>,
-    mut tools: Arc<ToolRegistry>,
+    mut tools: Arc<Tools>,
     middlewares: Vec<Arc<dyn Middleware>>,
     skills: Arc<Skills>,
     factory: &AgentFactory,
@@ -266,8 +266,8 @@ mod tests {
         }
     }
 
-    fn registry() -> Arc<ToolRegistry> {
-        let mut registry = ToolRegistry::new();
+    fn registry() -> Arc<Tools> {
+        let mut registry = Tools::new();
         registry.register(Arc::new(EchoTool));
         registry.register(Arc::new(FailingTool));
         registry.register(Arc::new(MisKeyedTool));
@@ -611,7 +611,7 @@ mod tests {
             self.deps.model()
         }
 
-        fn tools(&self) -> &Arc<crate::ToolRegistry> {
+        fn tools(&self) -> &Arc<crate::Tools> {
             self.deps.tools()
         }
 
@@ -665,7 +665,7 @@ mod tests {
             self.0.model()
         }
 
-        fn tools(&self) -> &Arc<crate::ToolRegistry> {
+        fn tools(&self) -> &Arc<crate::Tools> {
             self.0.tools()
         }
 
@@ -2002,7 +2002,7 @@ mod tests {
             resp(Some("done"), vec![]),
         ]);
         let executions = Arc::new(AtomicUsize::new(0));
-        let mut tools = ToolRegistry::new();
+        let mut tools = Tools::new();
         tools.register(Arc::new(CountingEchoTool(executions.clone())));
         let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
@@ -2046,7 +2046,7 @@ mod tests {
         ];
         let model = ScriptedModel::new(vec![resp(None, calls), resp(Some("done"), vec![])]);
         let executions = Arc::new(AtomicUsize::new(0));
-        let mut tools = ToolRegistry::new();
+        let mut tools = Tools::new();
         tools.register(Arc::new(CountingEchoTool(executions.clone())));
         let mut h = Harness::without_time(model.clone(), &ThreadConfig::default());
         h.agent = AgentEngine::builder(model)

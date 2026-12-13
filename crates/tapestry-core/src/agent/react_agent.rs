@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use super::Agent;
 use crate::skills::Skills;
-use crate::{Llm, Middleware, ToolRegistry};
+use crate::{Llm, Middleware, Tools};
 
 /// Default Agent implementation. ReAct scheduling is provided by
 /// [`Agent::forward`] and uses the per-turn [`super::TurnContext`] as its
 /// single source of iteration and budget state.
 pub struct ReactAgent {
     model: Arc<dyn Llm>,
-    tools: Arc<ToolRegistry>,
+    tools: Arc<Tools>,
     middlewares: Vec<Arc<dyn Middleware>>,
     skills: Arc<Skills>,
 }
@@ -19,7 +19,7 @@ impl ReactAgent {
     /// the turn's `ThreadConfig`.
     pub fn new(
         model: Arc<dyn Llm>,
-        tools: Arc<ToolRegistry>,
+        tools: Arc<Tools>,
         middlewares: Vec<Arc<dyn Middleware>>,
         skills: Arc<Skills>,
     ) -> Self {
@@ -37,7 +37,7 @@ impl Agent for ReactAgent {
         &self.model
     }
 
-    fn tools(&self) -> &Arc<ToolRegistry> {
+    fn tools(&self) -> &Arc<Tools> {
         &self.tools
     }
 

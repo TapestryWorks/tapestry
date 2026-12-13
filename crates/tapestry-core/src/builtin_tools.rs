@@ -12,7 +12,7 @@ use serde_json::json;
 use tapestry_protocol::{ToolCall, ToolResult, ToolSpec};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-use crate::{Tool, ToolRegistry};
+use crate::{Tool, Tools};
 
 const MAX_BYTES: usize = 1024 * 1024;
 
@@ -36,7 +36,7 @@ impl BuiltinToolsConfig {
         }
     }
 
-    pub fn register(&self, registry: &mut ToolRegistry) {
+    pub fn register(&self, registry: &mut Tools) {
         if self.read_file {
             registry.register(Arc::new(ReadFileTool::new(&self.working_directory)));
         }
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn library_tools_are_opt_in_and_individually_selectable() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         BuiltinToolsConfig::default().register(&mut registry);
         assert!(registry.specs().is_empty());
         BuiltinToolsConfig {

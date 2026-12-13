@@ -22,13 +22,13 @@ pub trait Tool: Send + Sync {
     async fn execute(&self, call: &ToolCall) -> ToolResult;
 }
 
-/// Registry of tools available to the agent loop.
+/// Name-keyed set of tools available to the agent loop.
 #[derive(Clone, Default)]
-pub struct ToolRegistry {
+pub struct Tools {
     tools: HashMap<String, Arc<dyn Tool>>,
 }
 
-impl ToolRegistry {
+impl Tools {
     pub fn new() -> Self {
         Self::default()
     }
@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn registry_lookup() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         registry.register(Arc::new(EchoTool));
         assert!(registry.get("echo").is_some());
         assert!(registry.get("missing").is_none());
@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn registry_specs_require_description() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         registry.register(Arc::new(EchoTool));
         registry.register(Arc::new(NamedTool("bare")));
         for spec in registry.specs() {
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn registry_specs_are_sorted() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = Tools::new();
         registry.register(Arc::new(NamedTool("zeta")));
         registry.register(Arc::new(EchoTool));
         let names: Vec<_> = registry.specs().into_iter().map(|s| s.name).collect();

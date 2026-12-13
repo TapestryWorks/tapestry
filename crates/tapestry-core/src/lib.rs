@@ -67,7 +67,7 @@ pub use store::{
 };
 pub use telemetry::{TraceDestination, TraceReporter};
 pub use thread::{TapestryThread, ThreadBuilder, ThreadHandle, TurnIdentity};
-pub use tool::{EchoTool, Tool, ToolRegistry};
+pub use tool::{EchoTool, Tool, Tools};
 
 #[cfg(test)]
 mod compatibility_tests {
@@ -94,7 +94,7 @@ mod compatibility_tests {
     fn react_agent_matches_the_agent_trait() {
         let agent = crate::ReactAgent::new(
             std::sync::Arc::new(crate::MockLlm),
-            std::sync::Arc::new(crate::ToolRegistry::new()),
+            std::sync::Arc::new(crate::Tools::new()),
             Vec::new(),
             std::sync::Arc::new(crate::skills::Skills::default()),
         );

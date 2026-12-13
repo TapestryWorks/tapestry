@@ -308,7 +308,7 @@ mod tests {
     use super::*;
     use crate::{
         AgentEngine, EventStore, EventSubscription, HookCtx, InMemoryEventStore, Llm, Middleware,
-        MockLlm, TapestryThread, ThreadHandle, ToolRegistry,
+        MockLlm, TapestryThread, ThreadHandle, Tools,
     };
 
     #[derive(Default)]
@@ -383,7 +383,7 @@ mod tests {
     #[tokio::test]
     async fn llm_compresses_evicted_history_and_rolls_summary_forward() {
         let model = Arc::new(SummaryModel::default());
-        let (_thread, handle) = TapestryThread::spawn(model.clone(), Arc::new(ToolRegistry::new()));
+        let (_thread, handle) = TapestryThread::spawn(model.clone(), Arc::new(Tools::new()));
         let mut events = handle.subscribe(0).await.unwrap();
         submit(
             &handle,
@@ -462,7 +462,7 @@ mod tests {
             fail_after: Some(0),
             ..Default::default()
         });
-        let (_thread, handle) = TapestryThread::spawn(model.clone(), Arc::new(ToolRegistry::new()));
+        let (_thread, handle) = TapestryThread::spawn(model.clone(), Arc::new(Tools::new()));
         let mut events = handle.subscribe(0).await.unwrap();
         submit(
             &handle,
@@ -510,7 +510,7 @@ mod tests {
             ..Default::default()
         });
         let store = Arc::new(InMemoryEventStore::new());
-        let tools = Arc::new(ToolRegistry::new());
+        let tools = Arc::new(Tools::new());
         let (thread, handle) = TapestryThread::builder(model.clone(), tools.clone())
             .event_store(store.clone())
             .spawn();
@@ -654,8 +654,7 @@ mod tests {
 
     #[tokio::test]
     async fn trigger_is_exclusive_and_target_is_strict() {
-        let (_thread, handle) =
-            TapestryThread::spawn(Arc::new(MockLlm), Arc::new(ToolRegistry::new()));
+        let (_thread, handle) = TapestryThread::spawn(Arc::new(MockLlm), Arc::new(Tools::new()));
         let mut events = handle.subscribe(0).await.unwrap();
         let first_question = "first question";
         let next_question = "next question";
