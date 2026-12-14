@@ -11,7 +11,7 @@ use crate::error::CoreError;
 use crate::recorder::Recorder;
 use crate::session::restore::{ensure_task_is_new, SessionHistory};
 use crate::session::TurnIdentity;
-use crate::store::port::{EventStore, EventSubscription};
+use crate::store::store_trait::{EventStore, EventSubscription};
 use crate::store::NamespacedEventStore;
 
 use super::AgentEngine;

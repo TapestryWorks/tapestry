@@ -18,7 +18,7 @@ use crate::middleware::{HookCtx, Middleware, ToolDecision};
 use crate::model::{Llm, MockLlm};
 use crate::projection::ConversationProjection;
 use crate::skill::{Skill, LOAD_SKILL_TOOL_NAME};
-use crate::store::port::EventSubscription;
+use crate::store::store_trait::EventSubscription;
 use crate::store::testing::FlakyStore;
 use crate::store::EventStore;
 use crate::store::InMemoryEventStore;

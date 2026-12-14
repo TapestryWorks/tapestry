@@ -4,7 +4,7 @@ use tapestry_protocol::{Command, SessionId, Submission, SubmissionId};
 use tokio::sync::mpsc;
 
 use crate::error::CoreError;
-use crate::store::port::{EventStore, EventSubscription};
+use crate::store::store_trait::{EventStore, EventSubscription};
 
 /// Handle for submitting commands to a session and subscribing to its events.
 #[derive(Clone)]

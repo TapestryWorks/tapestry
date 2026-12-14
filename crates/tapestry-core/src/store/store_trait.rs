@@ -1,4 +1,4 @@
-//! Application-owned contract for the append-only event log.
+//! Shared interfaces for the append-only event store.
 
 use std::sync::Arc;
 

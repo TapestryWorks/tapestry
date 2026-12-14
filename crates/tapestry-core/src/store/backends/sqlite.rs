@@ -9,7 +9,7 @@ use tapestry_protocol::{Event, SessionId};
 use tokio::sync::watch;
 use tokio::task::spawn_blocking;
 
-use crate::store::port::{
+use crate::store::store_trait::{
     process_lease, EventStore, EventSubscription, NewEvent, SessionLease, SubscriptionSource,
 };
 use crate::CoreError;

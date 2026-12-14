@@ -6,7 +6,7 @@ use tapestry_protocol::{Event, SessionId};
 use tokio::sync::watch;
 
 use crate::error::CoreError;
-use crate::store::port::{EventStore, EventSubscription, NewEvent, SubscriptionSource};
+use crate::store::store_trait::{EventStore, EventSubscription, NewEvent, SubscriptionSource};
 
 struct SessionLog {
     events: Vec<Event>,

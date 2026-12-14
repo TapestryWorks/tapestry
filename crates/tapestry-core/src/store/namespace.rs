@@ -4,7 +4,9 @@ use async_trait::async_trait;
 use tapestry_protocol::{Event, SessionId};
 use uuid::Uuid;
 
-use super::port::{EventStore, EventSubscription, NewEvent, SessionLease, SubscriptionSource};
+use super::store_trait::{
+    EventStore, EventSubscription, NewEvent, SessionLease, SubscriptionSource,
+};
 use crate::CoreError;
 
 /// Isolates agent/principal histories in a shared store without changing the

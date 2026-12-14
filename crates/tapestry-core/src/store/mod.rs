@@ -2,12 +2,12 @@
 
 mod backends;
 mod namespace;
-pub(crate) mod port;
+pub(crate) mod store_trait;
 
 pub use backends::in_memory::InMemoryEventStore;
 pub use backends::sqlite::SqliteEventStore;
 pub use namespace::NamespacedEventStore;
-pub use port::{EventStore, EventSubscription, NewEvent, SessionLease, SubscriptionSource};
+pub use store_trait::{EventStore, EventSubscription, NewEvent, SessionLease, SubscriptionSource};
 
 /// Test backend that can be told to start rejecting appends.
 #[cfg(test)]

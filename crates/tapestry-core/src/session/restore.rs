@@ -5,7 +5,7 @@ use tapestry_protocol::{Event, TurnId};
 use crate::error::CoreError;
 use crate::projection::ConversationProjection;
 #[cfg(test)]
-use crate::store::port::{EventStore, SessionLease};
+use crate::store::store_trait::{EventStore, SessionLease};
 #[cfg(test)]
 use tapestry_protocol::SessionId;
 

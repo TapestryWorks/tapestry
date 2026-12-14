@@ -11,7 +11,7 @@ use crate::recorder::Recorder;
 use crate::session::restore;
 use crate::session::worker::{self, Backend};
 use crate::session::{SessionHandle, TapestrySession};
-use crate::store::port::{EventStore, SessionLease};
+use crate::store::store_trait::{EventStore, SessionLease};
 use crate::store::{InMemoryEventStore, NamespacedEventStore};
 
 /// Configures and starts a [`TapestrySession`]. Every session runs its turns

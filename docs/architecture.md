@@ -33,7 +33,7 @@ has a concrete benefit, such as optional dependencies or independent reuse.
 | Boundary | Current example | Rule |
 |----------|-----------------|------|
 | Contracts and rules | `tapestry-protocol`, `core::projection` | Projection is a pure event fold over protocol types, with no genai, Tokio or database imports. |
-| Application and ports | `core::recorder`, `core::session`, `core::store::port` | Recording and managed-session preparation only use `EventStore`; the port does not import any backend. |
+| Application and ports | `core::recorder`, `core::session`, `core::store::store_trait` | Recording and managed-session preparation only use `EventStore`; the shared interface does not import any backend. |
 | Adapters | `core::formatter`, `core::store::backends` | The formatter applies application history rules before mapping to provider types; stores implement the application port. |
 | Composition | `AgentEngine`, CLI and server | Choose concrete implementations here, not inside projection or recording policy. |
 
