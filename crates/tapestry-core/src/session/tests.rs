@@ -35,7 +35,7 @@ async fn engine_session(
     model: Arc<dyn Llm>,
     configure: impl FnOnce(crate::AgentEngineBuilder) -> crate::AgentEngineBuilder,
 ) -> SessionBuilder {
-    configure(AgentEngine::builder(model).tool_registry(&test_tools()))
+    configure(AgentEngine::builder(model).tool(Arc::new(EchoTool)))
         .build()
         .await
         .unwrap()

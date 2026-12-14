@@ -207,27 +207,8 @@ impl AgentEngine {
             .collect()
     }
 
-    /// Legacy test-only entry point. Production callers use `start_turn`,
-    /// which owns lease, replay, configuration, event access and completion.
-    #[allow(clippy::too_many_arguments)]
-    #[cfg(test)]
-    pub(crate) async fn forward(
-        &self,
-        recorder: &mut Recorder,
-        turn_id: TurnId,
-        content: String,
-        name: Option<String>,
-        profile: Option<&str>,
-        session_settings: &SessionSettings,
-        clock: &dyn Clock,
-    ) -> Result<(), CoreError> {
-        let resources = self.resolve(profile, session_settings)?;
-        self.run_turn(recorder, turn_id, content, name, resources, clock)
-            .await
-    }
-
     /// Drive one turn with already-resolved resources.
-    pub(crate) async fn run_turn(
+    pub(crate) async fn forward(
         &self,
         recorder: &mut Recorder,
         turn_id: TurnId,
@@ -292,17 +273,6 @@ impl AgentEngineBuilder {
 
     pub fn tools(mut self, tools: impl IntoIterator<Item = Arc<dyn Tool>>) -> Self {
         self.tools.extend(tools);
-        self
-    }
-
-    /// Add every tool from `registry`, as if each were passed to
-    /// [`AgentEngineBuilder::tool`].
-    pub fn tool_registry(mut self, registry: &Tools) -> Self {
-        for spec in registry.specs() {
-            if let Some(tool) = registry.get(&spec.name) {
-                self.tools.push(tool);
-            }
-        }
         self
     }
 
@@ -375,12 +345,12 @@ impl AgentEngineBuilder {
     /// detect tool-name collisions (including with the framework's reserved
     /// names). Fails atomically: no partially-usable engine is returned.
     pub async fn build(self) -> Result<Arc<AgentEngine>, CoreError> {
-        let mut registry = self.local_registry()?;
+        let mut tools = self.build_tools()?;
         let skills = Skills::new(self.skills.clone())?;
         for server in &self.mcp_servers {
-            connect_mcp(server.as_ref(), &mut registry).await?;
+            connect_mcp(server.as_ref(), &mut tools).await?;
         }
-        self.assemble(registry, skills)
+        self.assemble(tools, skills)
     }
 
     /// Synchronous [`AgentEngineBuilder::build`] for engines without MCP
@@ -388,13 +358,13 @@ impl AgentEngineBuilder {
     #[cfg(test)]
     pub(crate) fn build_local(self) -> Result<Arc<AgentEngine>, CoreError> {
         assert!(self.mcp_servers.is_empty(), "MCP servers need `build`");
-        let registry = self.local_registry()?;
+        let tools = self.build_tools()?;
         let skills = Skills::new(self.skills.clone())?;
-        self.assemble(registry, skills)
+        self.assemble(tools, skills)
     }
 
-    fn local_registry(&self) -> Result<Tools, CoreError> {
-        let mut registry = Tools::new();
+    fn build_tools(&self) -> Result<Tools, CoreError> {
+        let mut tools = Tools::new();
         for tool in &self.tools {
             let name = tool.name();
             if FRAMEWORK_TOOL_NAMES.contains(&name) {
@@ -402,23 +372,23 @@ impl AgentEngineBuilder {
                     "tool name `{name}` is reserved for the framework"
                 )));
             }
-            if registry.get(name).is_some() {
+            if tools.get(name).is_some() {
                 return Err(CoreError::InvalidInput(format!(
                     "duplicate tool name `{name}`"
                 )));
             }
-            registry.register(tool.clone());
+            tools.register(tool.clone());
         }
-        Ok(registry)
+        Ok(tools)
     }
 
-    fn assemble(self, registry: Tools, skills: Skills) -> Result<Arc<AgentEngine>, CoreError> {
+    fn assemble(self, tools: Tools, skills: Skills) -> Result<Arc<AgentEngine>, CoreError> {
         let known_kinds: Vec<&str> = self.agent_kinds.keys().map(String::as_str).collect();
         self.config.validate(&known_kinds)?;
 
         Ok(Arc::new(AgentEngine {
             llm: self.llm,
-            tools: Arc::new(registry),
+            tools: Arc::new(tools),
             skills: Arc::new(skills),
             agent_kinds: self.agent_kinds,
             middlewares: self.middlewares,
@@ -492,6 +462,29 @@ mod tests {
                 .await,
         );
         assert!(error.to_string().contains("dup"));
+    }
+
+    #[tokio::test]
+    async fn batch_tools_are_registered_and_checked_for_duplicates() {
+        let tools: Vec<Arc<dyn Tool>> =
+            vec![Arc::new(NamedTool("first")), Arc::new(NamedTool("second"))];
+        let engine = AgentEngineBuilder::new(llm())
+            .tools(tools.clone())
+            .build()
+            .await
+            .unwrap();
+        let resolved = engine.resolve(None, &SessionSettings::default()).unwrap();
+        let names: Vec<_> = resolved.tools.specs().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["first", "second"]);
+
+        let error = expect_err(
+            AgentEngineBuilder::new(llm())
+                .tools(tools)
+                .tool(Arc::new(NamedTool("first")))
+                .build()
+                .await,
+        );
+        assert!(error.to_string().contains("duplicate tool name `first`"));
     }
 
     #[tokio::test]

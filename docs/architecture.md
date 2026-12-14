@@ -200,7 +200,7 @@ use tapestry_core::{AgentEngine, SqliteEventStore, TurnRequest};
 
 let store = Arc::new(SqliteEventStore::open("events.sqlite").await?);
 let engine = AgentEngine::builder(model)
-    .tool_registry(&tools)
+    .tool(tool)
     .with_history_recall()
     .build()
     .await?;
@@ -373,7 +373,7 @@ History (`User{name}`, `Assistant{content, tool_calls}`, `ToolResult`, `Environm
 
 ### Time context
 
-Models have no clock, so `run_turn` records an `EnvironmentContextUpdated` event (projected to `ConversationItem::EnvironmentContext`) before the turn's user message when the date or time zone differs from the baseline (design follows Codex `<environment_context>`):
+Models have no clock, so the turn driver records an `EnvironmentContextUpdated` event (projected to `ConversationItem::EnvironmentContext`) before the turn's user message when the date or time zone differs from the baseline (design follows Codex `<environment_context>`):
 
 - `EnvironmentContext` is `Available{date, timezone}` or `Unavailable`; every entry is a complete snapshot, and `prompt::render_environment_context` renders it as `<environment_context>` text for the model. The baseline is the last such entry in history (none means nothing sent), so no session state is kept. Same-day turns send nothing; detection happens once per turn, not per model call.
 - Time comes from an injected `Arc<dyn Clock>` (`SystemClock` by default: local date plus IANA zone, falling back to a UTC offset; `FixedClock` for tests).

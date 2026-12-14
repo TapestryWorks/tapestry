@@ -164,6 +164,9 @@ async fn process_submission(
                 restore::ensure_task_is_new(&recorder.events().await?, id)?;
             }
             let turn_id = turn_id.unwrap_or_else(TurnId::new);
+            let resources = backend
+                .engine
+                .resolve(backend.profile.as_deref(), &session.settings)?;
             session.active_turn = Some(turn_id);
             let identity = TurnIdentity {
                 session_id: recorder.session_id(),
@@ -177,8 +180,7 @@ async fn process_submission(
                         turn_id,
                         content,
                         name,
-                        backend.profile.as_deref(),
-                        &session.settings,
+                        resources,
                         backend.clock.as_ref(),
                     ),
                 )

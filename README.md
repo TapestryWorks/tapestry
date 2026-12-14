@@ -316,8 +316,7 @@ reading its event log.
 model and `Tools` (default config, `"react"`, no skills, middleware or
 MCP). Skills, history recall (`with_history_recall`), tracing
 (`trace_reporter`), middleware (`middleware(s)`) and custom agent
-implementations (`agent_kind`) are configured on `AgentEngineBuilder`;
-`tool_registry` adds every tool from an existing `Tools`.
+implementations (`agent_kind`) are configured on `AgentEngineBuilder`.
 
 ### Register MCP tools
 

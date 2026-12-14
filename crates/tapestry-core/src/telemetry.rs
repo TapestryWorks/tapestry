@@ -514,7 +514,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::{EchoTool, Llm, MockLlm, Tools};
+    use crate::{EchoTool, Llm, MockLlm};
 
     async fn receive(
         listener: &TcpListener,
@@ -559,10 +559,8 @@ mod tests {
         prompt: &str,
         max_tool_iterations: Option<u32>,
     ) -> Vec<tapestry_protocol::Event> {
-        let mut tools = Tools::new();
-        tools.register(Arc::new(EchoTool));
         let engine = crate::AgentEngine::builder(model)
-            .tool_registry(&tools)
+            .tool(Arc::new(EchoTool))
             .trace_reporter(reporter.clone())
             .build()
             .await

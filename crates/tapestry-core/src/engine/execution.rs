@@ -187,7 +187,7 @@ impl AgentEngine {
                 task_id: turn_id,
             };
             let result = identity
-                .scope(engine.run_turn(
+                .scope(engine.forward(
                     &mut recorder,
                     turn_id,
                     content,
@@ -651,6 +651,67 @@ mod tests {
         drop(execution);
         let lease = store.acquire_session(session_id).await.unwrap();
         drop(lease);
+    }
+
+    #[tokio::test]
+    async fn forward_uses_resources_resolved_before_config_update() {
+        let release = Arc::new(Notify::new());
+        let model = Arc::new(SnapshotModel {
+            started: Arc::new(Notify::new()),
+            release: release.clone(),
+            calls: AtomicUsize::new(0),
+            models: std::sync::Mutex::new(Vec::new()),
+        });
+        let engine = AgentEngine::builder(model.clone())
+            .config(EngineConfig {
+                defaults: AgentProfile {
+                    system_prompt: Some("before".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .build()
+            .await
+            .unwrap();
+        let resources = engine.resolve(None, &SessionSettings::default()).unwrap();
+        engine
+            .update_config(EngineConfig {
+                defaults: AgentProfile {
+                    system_prompt: Some("after".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap();
+
+        let clock = Arc::new(SystemClock);
+        let mut recorder = Recorder::new(
+            Arc::new(InMemoryEventStore::new()),
+            clock.clone(),
+            SessionId::new(),
+        );
+        release.notify_one();
+        engine
+            .forward(
+                &mut recorder,
+                TurnId::new(),
+                "first".into(),
+                None,
+                resources,
+                clock.as_ref(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(*model.models.lock().unwrap(), ["before"]);
+        assert_eq!(
+            engine
+                .resolve(None, &SessionSettings::default())
+                .unwrap()
+                .config
+                .system_prompt
+                .as_deref(),
+            Some("after")
+        );
     }
 
     #[tokio::test]

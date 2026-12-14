@@ -18,9 +18,6 @@ use crate::agent::AgentConfig;
 use crate::middleware::Middleware;
 #[cfg(test)]
 use crate::model::Llm;
-#[cfg(test)]
-use crate::tool::Tools;
-
 /// One submitted turn and the resources resolved for its execution.
 pub(crate) struct Turn {
     turn_id: TurnId,
@@ -323,14 +320,6 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             EchoTool.execute(call).await
         }
-    }
-
-    fn registry() -> Arc<Tools> {
-        let mut registry = Tools::new();
-        registry.register(Arc::new(EchoTool));
-        registry.register(Arc::new(FailingTool));
-        registry.register(Arc::new(MisKeyedTool));
-        Arc::new(registry)
     }
 
     struct Probe {
@@ -787,7 +776,10 @@ mod tests {
         ) -> Self {
             let session = SessionId::new();
             Self {
-                agent: AgentEngine::builder(model).tool_registry(&registry()),
+                agent: AgentEngine::builder(model)
+                    .tool(Arc::new(EchoTool))
+                    .tool(Arc::new(FailingTool))
+                    .tool(Arc::new(MisKeyedTool)),
                 recorder: Recorder::new(store.clone(), clock.clone(), session),
                 clock,
                 store,
@@ -833,7 +825,7 @@ mod tests {
             let mut resources = engine.resolve(None, &Default::default())?;
             resources.config = self.config.clone();
             engine
-                .run_turn(
+                .forward(
                     &mut self.recorder,
                     TurnId::new(),
                     message.into(),
@@ -2060,8 +2052,6 @@ mod tests {
             resp(Some("done"), vec![]),
         ]);
         let executions = Arc::new(AtomicUsize::new(0));
-        let mut tools = Tools::new();
-        tools.register(Arc::new(CountingEchoTool(executions.clone())));
         let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut first = Probe::new("first", trace.clone());
@@ -2069,7 +2059,7 @@ mod tests {
         first.rekey_result = true;
         let second = Probe::new("second", trace.clone());
         h.agent = AgentEngine::builder(model)
-            .tool_registry(&tools)
+            .tool(Arc::new(CountingEchoTool(executions.clone())))
             .middlewares([Arc::new(first) as Arc<dyn Middleware>, Arc::new(second)]);
 
         let (result, events, _) = h.turn("go").await;
@@ -2104,11 +2094,9 @@ mod tests {
         ];
         let model = ScriptedModel::new(vec![resp(None, calls), resp(Some("done"), vec![])]);
         let executions = Arc::new(AtomicUsize::new(0));
-        let mut tools = Tools::new();
-        tools.register(Arc::new(CountingEchoTool(executions.clone())));
         let mut h = Harness::without_time(model.clone(), &AgentConfig::default());
         h.agent = AgentEngine::builder(model)
-            .tool_registry(&tools)
+            .tool(Arc::new(CountingEchoTool(executions.clone())))
             .middleware(Arc::new(SkipFirstCall(AtomicUsize::new(0))));
 
         let (result, events, _) = h.turn("go").await;
