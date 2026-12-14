@@ -696,6 +696,11 @@ though the server returns the unqualified remote name.
 
 ### Model history compaction
 
+`tapestry_core::memory::Memory` is the model-context projection contract.
+The default formatter applies `HistoryMemory` followed by
+`PersonalContextMemory` to the conversation projection; their independent
+compaction and extraction lifecycles continue to record events in core.
+
 The session stores complete turns in the event log. With `MemoryCompression`
 configured, the agent measures completed turns and any previous summary at a
 model request boundary. When the trigger is exceeded, it chooses a suffix of

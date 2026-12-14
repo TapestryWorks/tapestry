@@ -6,6 +6,7 @@ use genai::chat::{
 use tapestry_protocol::{ConversationItem, Event};
 
 use crate::formatter::prompt::{render_environment_context, render_system_reminder, render_user};
+use crate::memory::{HistoryMemory, Memory, PersonalContextMemory};
 
 pub use crate::projection::{event_to_item, ConversationProjection};
 
@@ -17,9 +18,9 @@ pub use crate::projection::{event_to_item, ConversationProjection};
 pub trait Formatter: Send + Sync {
     /// Fold events into conversation items, repairing unfinished turns.
     fn events_to_items(&self, events: &[Event]) -> Vec<ConversationItem> {
-        let mut items = crate::memory::model_items(events);
-        if let Some(memory) = crate::personal_memory::background_item(events) {
-            items.insert(0, memory);
+        let mut items = ConversationProjection::fold(events).messages();
+        for memory in [&HistoryMemory as &dyn Memory, &PersonalContextMemory] {
+            memory.apply(events, &mut items);
         }
         items
     }

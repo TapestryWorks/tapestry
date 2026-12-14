@@ -15,6 +15,20 @@ use crate::projection::ConversationProjection;
 use crate::turn::TurnContext;
 use crate::CoreError;
 
+use super::Memory;
+
+/// Adds the active user's personal memory as model background.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PersonalContextMemory;
+
+impl Memory for PersonalContextMemory {
+    fn apply(&self, events: &[Event], items: &mut Vec<ConversationItem>) {
+        if let Some(memory) = background_item(events) {
+            items.insert(0, memory);
+        }
+    }
+}
+
 pub const EXTRACT_PERSONAL_MEMORY_TOOL_NAME: &str = "extract_personal_memory";
 
 const MAX_INPUT_BYTES: usize = 16 * 1024;

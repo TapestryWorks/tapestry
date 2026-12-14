@@ -9,10 +9,9 @@ pub mod engine;
 pub mod error;
 pub mod formatter;
 pub mod mcp;
-mod memory;
+pub mod memory;
 pub mod middleware;
 pub mod model;
-mod personal_memory;
 pub mod projection;
 mod recall;
 pub mod recorder;
@@ -39,9 +38,9 @@ pub use formatter::prompt::{
 pub use formatter::Formatter;
 pub use formatter::OpenAiFormatter;
 pub use mcp::{connect_mcp, McpLifecycle, McpServer, McpTransport, RmcpServer};
+pub use memory::{HistoryMemory, Memory, PersonalContextMemory, EXTRACT_PERSONAL_MEMORY_TOOL_NAME};
 pub use middleware::{HookCtx, Middleware, ToolDecision};
 pub use model::{Llm, MockLlm, ModelStream, ModelStreamSource};
-pub use personal_memory::EXTRACT_PERSONAL_MEMORY_TOOL_NAME;
 pub use projection::ConversationProjection;
 pub use tapestry_protocol::{
     ConversationItem, EnvironmentContext, MemoryCompression, MemoryCompressionMode, ModelRequest,

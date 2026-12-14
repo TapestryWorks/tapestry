@@ -108,11 +108,12 @@ pub trait Agent: Send + Sync {
         ctx.flush_reminders().await?;
         let mut events = ctx.recorder.model_events().await?;
         if let Some(policy) = ctx.config.memory_compression {
-            let (window, summary_usage) = crate::memory::compact(ctx, self, events, policy).await?;
+            let (window, summary_usage) =
+                crate::memory::history_memory::compact(ctx, self, events, policy).await?;
             events = window;
             ctx.usage += summary_usage;
         }
-        crate::personal_memory::select_model_snapshot(
+        crate::memory::personal_memory::select_model_snapshot(
             &mut events,
             ctx.recorder.projection(),
             ctx.config.personal_memory,
@@ -375,7 +376,7 @@ pub trait Agent: Send + Sync {
             .take()
             .filter(|_| !matches!(ctx.initial_step, TurnStep::Done { .. }));
         if let Some(user) = memory_source {
-            let usage = crate::personal_memory::extract(self, ctx, user).await?;
+            let usage = crate::memory::personal_memory::extract(self, ctx, user).await?;
             ctx.usage += usage;
         }
         let outcome = self.forward(ctx).await?;

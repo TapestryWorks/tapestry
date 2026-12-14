@@ -13,6 +13,20 @@ use crate::projection::ConversationProjection;
 use crate::turn::TurnContext;
 use crate::CoreError;
 
+use super::Memory;
+
+/// Projects the latest history compaction checkpoint into model context.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HistoryMemory;
+
+impl Memory for HistoryMemory {
+    fn apply(&self, events: &[Event], items: &mut Vec<ConversationItem>) {
+        if checkpoint(events).is_some() {
+            *items = model_items(events);
+        }
+    }
+}
+
 const SUMMARY_PREFIX: &str = "Summary of earlier conversation (background only):\n";
 const SUMMARY_INSTRUCTIONS: &str = concat!(
     "Summarize the supplied conversation history for an assistant that will continue it. ",
