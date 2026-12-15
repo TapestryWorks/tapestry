@@ -34,12 +34,17 @@ pub enum SandboxError {
 
 /// Task scope supplied by trusted application code. Mount only dedicated
 /// task directories, without secrets, nested mounts or privileged services.
+/// Writable mounts require exclusive ownership of their directory trees for
+/// the lifetime of the sandbox and its tools. Keep other processes from modifying
+/// those trees or mounting overlapping paths. Directory locks reject a second
+/// sandbox writer for the same mount root.
 #[derive(Debug, Clone)]
 pub struct Sandbox {
     workspace: PathBuf,
     output: Option<PathBuf>,
     access: WorkspaceAccess,
     calls: Arc<tokio::sync::Mutex<()>>,
+    _write_locks: Arc<[std::fs::File]>,
 }
 
 impl Sandbox {
@@ -66,11 +71,17 @@ impl Sandbox {
                 "workspace and output must be disjoint directories",
             ));
         }
+        let write_locks = output
+            .iter()
+            .chain((access == WorkspaceAccess::ReadWrite).then_some(&workspace))
+            .map(|path| lock_writable_directory(path))
+            .collect::<Result<Vec<_>, _>>()?;
         let sandbox = Self {
             workspace,
             output,
             access,
             calls: Arc::default(),
+            _write_locks: write_locks.into(),
         };
         let probe = sandbox
             .run(
@@ -112,6 +123,17 @@ except OSError as error:
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         tools::make_tools(self.clone())
     }
+}
+
+fn lock_writable_directory(path: &Path) -> Result<std::fs::File, SandboxError> {
+    let dir = std::fs::File::open(path)?;
+    dir.try_lock().map_err(|error| {
+        SandboxError::Unavailable(format!(
+            "lock writable directory {}: {error}",
+            path.display()
+        ))
+    })?;
+    Ok(dir)
 }
 
 fn task_dir(path: &Path) -> Result<PathBuf, SandboxError> {
@@ -170,6 +192,16 @@ mod tests {
         assert!(task_dir(path.path()).is_ok());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn writable_directory_lock_excludes_other_writers_until_released() {
+        let path = tempfile::tempdir().unwrap();
+        let lease = lock_writable_directory(path.path()).unwrap();
+        assert!(lock_writable_directory(path.path()).is_err());
+        drop(lease);
+        assert!(lock_writable_directory(path.path()).is_ok());
+    }
+
     #[cfg(not(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
@@ -197,7 +229,6 @@ mod tests {
         fs::write(secret.path(), "private fixture").unwrap();
         fs::write(workspace.path().join("example.txt"), "red blue blue").unwrap();
         symlink(secret.path(), workspace.path().join("link")).unwrap();
-
         let sandbox = match Sandbox::bubblewrap(
             workspace.path(),
             Some(output.path()),
@@ -212,6 +243,38 @@ mod tests {
             }
             Err(e) => panic!("sandbox required for integration test: {e}"),
         };
+
+        for args in [
+            &["init", "--quiet"][..],
+            &["add", "-N", "--", "example.txt"],
+        ] {
+            let result = std::process::Command::new("git")
+                .current_dir(workspace.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let diff = run(
+            &sandbox,
+            "shell",
+            json!({"command":"git --no-optional-locks diff --no-ext-diff -- example.txt"}),
+        )
+        .await;
+        assert_eq!(diff.status, ToolCallStatus::Completed, "{}", diff.output);
+        let captured: Value = serde_json::from_str(&diff.output).unwrap();
+        assert!(captured["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("+red blue blue"));
+        assert!(matches!(
+            Sandbox::bubblewrap(workspace.path(), Some(output.path()), WorkspaceAccess::ReadOnly).await,
+            Err(SandboxError::Unavailable(message)) if message.contains("lock writable directory")
+        ));
 
         assert_eq!(
             run(&sandbox, "read_file", json!({"path":"example.txt"}))

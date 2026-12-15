@@ -19,8 +19,7 @@ use tapestry_sandbox::{Sandbox, WorkspaceAccess};
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
-    /// Agent name in .tapestry/agents or .agents. Without it, a built-in
-    /// helpful-assistant system prompt is used.
+    /// Agent name in the selected configuration. Omit for the built-in prompt.
     #[arg(short, long)]
     agent: Option<String>,
 
@@ -53,10 +52,14 @@ struct Args {
     trace: Vec<TraceBackend>,
 
     /// Use Linux Bubblewrap for local tools, with the workspace read-only by default.
-    #[arg(long)]
+    #[arg(long, requires = "sandbox_config_dir")]
     sandbox: bool,
 
-    /// Make the sandbox workspace writable (trusted worktrees only).
+    /// Trusted absolute directory containing config.yaml and optional agents/.
+    #[arg(long, requires = "sandbox")]
+    sandbox_config_dir: Option<PathBuf>,
+
+    /// Make the sandbox workspace writable (trusted checkouts only).
     #[arg(long, requires = "sandbox")]
     sandbox_write: bool,
 
@@ -144,8 +147,12 @@ async fn run(args: Args) -> Result<()> {
     let compression = args.compression()?;
     let more_prompts = args.interactive.then(|| io::stdin().lock().lines());
     let cwd = std::env::current_dir().context("determine current working directory")?;
-    let tools = if args.sandbox {
-        Sandbox::bubblewrap(
+    let (tools, (provider, agent_config)) = if args.sandbox {
+        let config_dir = args
+            .sandbox_config_dir
+            .as_deref()
+            .context("missing sandbox config directory")?;
+        let tools = Sandbox::bubblewrap(
             &cwd,
             args.sandbox_output.as_deref(),
             if args.sandbox_write {
@@ -156,12 +163,21 @@ async fn run(args: Args) -> Result<()> {
         )
         .await
         .context("enable task sandbox")?
-        .tools()
+        .tools();
+        let config = config::load_sandbox(
+            config_dir,
+            &cwd,
+            args.sandbox_output.as_deref(),
+            args.agent.as_deref(),
+        )?;
+        (tools, config)
     } else {
-        config::AgentConfig::builtin_tools(&cwd)
+        let home = std::env::home_dir();
+        (
+            config::AgentConfig::builtin_tools(&cwd),
+            config::load(&cwd, home.as_deref(), args.agent.as_deref())?,
+        )
     };
-    let home = std::env::home_dir();
-    let (provider, agent_config) = config::load(&cwd, home.as_deref(), args.agent.as_deref())?;
     let reporter = if args.trace.is_empty() {
         None
     } else {
@@ -379,6 +395,20 @@ mod tests {
     use super::*;
 
     const REVIEW_SKILL_BODY: &str = "Check the edge cases before approving.";
+
+    #[test]
+    fn sandbox_requires_an_explicit_config_directory() {
+        let command = ["tapestry-cli", "-p", "review"];
+        let config = ["--sandbox-config-dir", "/trusted/config"];
+        assert!(Args::try_parse_from(command.into_iter().chain(["--sandbox"])).is_err());
+        assert!(Args::try_parse_from(command.into_iter().chain(config)).is_err());
+        let args =
+            Args::try_parse_from(command.into_iter().chain(["--sandbox"]).chain(config)).unwrap();
+        assert_eq!(
+            args.sandbox_config_dir,
+            Some(PathBuf::from("/trusted/config"))
+        );
+    }
 
     #[test]
     fn trace_destinations_are_opt_in_and_can_be_combined() {

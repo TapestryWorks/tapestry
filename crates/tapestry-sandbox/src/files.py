@@ -31,7 +31,10 @@ def write_atomic(parent, name, data, previous):
         current = lstat(parent, name)
         if identity(current) != identity(previous):
             raise ValueError("target changed during operation")
-        os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+        if previous is None:
+            os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+        else:
+            os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
     finally:
         try:
             os.unlink(temporary, dir_fd=parent)

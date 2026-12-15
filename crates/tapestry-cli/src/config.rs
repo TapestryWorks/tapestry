@@ -97,13 +97,57 @@ pub(crate) fn load(
     home: Option<&Path>,
     agent_name: Option<&str>,
 ) -> Result<(GenaiProviderConfig, AgentConfig)> {
+    load_from(&ConfigSource::Legacy { cwd, home }, agent_name)
+}
+
+pub(crate) fn load_sandbox(
+    config_dir: &Path,
+    workspace: &Path,
+    output: Option<&Path>,
+    agent_name: Option<&str>,
+) -> Result<(GenaiProviderConfig, AgentConfig)> {
+    ensure!(
+        config_dir.is_absolute(),
+        "--sandbox-config-dir must be absolute"
+    );
+    let config_dir = config_dir
+        .canonicalize()
+        .context("resolve sandbox config directory")?;
+    ensure!(
+        config_dir.is_dir(),
+        "--sandbox-config-dir must be a directory"
+    );
+    for mount in std::iter::once(workspace).chain(output) {
+        let mount = mount
+            .canonicalize()
+            .context("resolve sandbox task directory")?;
+        ensure!(
+            !config_dir.starts_with(&mount) && !mount.starts_with(&config_dir),
+            "--sandbox-config-dir must be separate from the workspace and output"
+        );
+    }
+    load_from(&ConfigSource::Trusted(&config_dir), agent_name)
+}
+
+enum ConfigSource<'a> {
+    Legacy {
+        cwd: &'a Path,
+        home: Option<&'a Path>,
+    },
+    Trusted(&'a Path),
+}
+
+fn load_from(
+    source: &ConfigSource<'_>,
+    agent_name: Option<&str>,
+) -> Result<(GenaiProviderConfig, AgentConfig)> {
     if let Some(agent_name) = agent_name {
         validate_agent_name(agent_name)?;
     }
-    let (model, model_path): (ModelConfig, _) = read_yaml(cwd, home, Path::new("config.yaml"))?;
+    let (model, model_path): (ModelConfig, _) = read_yaml(source, Path::new("config.yaml"))?;
     let provider = provider_config(model, &model_path)?;
     let system_prompt = match agent_name {
-        Some(agent_name) => load_agent(cwd, home, agent_name)?,
+        Some(agent_name) => load_agent(source, agent_name)?,
         None => AgentConfig {
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_owned(),
             allow_tools: default_allow_tools(),
@@ -124,9 +168,9 @@ fn validate_agent_name(agent_name: &str) -> Result<()> {
     Ok(())
 }
 
-fn load_agent(cwd: &Path, home: Option<&Path>, agent_name: &str) -> Result<AgentConfig> {
+fn load_agent(source: &ConfigSource<'_>, agent_name: &str) -> Result<AgentConfig> {
     let agent_file = Path::new("agents").join(format!("{agent_name}.yaml"));
-    let (mut agent, agent_path): (AgentConfig, _) = read_yaml(cwd, home, &agent_file)?;
+    let (mut agent, agent_path): (AgentConfig, _) = read_yaml(source, &agent_file)?;
     ensure!(
         !agent.system_prompt.trim().is_empty(),
         "{}: system_prompt is empty",
@@ -149,6 +193,10 @@ fn load_agent(cwd: &Path, home: Option<&Path>, agent_name: &str) -> Result<Agent
             agent_path.display()
         );
         *directory = base.join(&*directory);
+        if let ConfigSource::Trusted(root) = source {
+            *directory = trusted_path(root, directory)?;
+            trusted_file(root, &directory.join("SKILL.md"))?;
+        }
     }
     Ok(agent)
 }
@@ -184,17 +232,43 @@ fn provider_config(model: ModelConfig, model_path: &Path) -> Result<GenaiProvide
         .with_api_key(model.api_key.trim()))
 }
 
+fn trusted_path(root: &Path, path: &Path) -> Result<PathBuf> {
+    let resolved = path
+        .canonicalize()
+        .with_context(|| format!("resolve {}", path.display()))?;
+    ensure!(
+        resolved.starts_with(root),
+        "{} must resolve inside --sandbox-config-dir",
+        path.display()
+    );
+    Ok(resolved)
+}
+
+fn trusted_file(root: &Path, path: &Path) -> Result<PathBuf> {
+    let path = trusted_path(root, path)?;
+    ensure!(path.is_file(), "{} must be a regular file", path.display());
+    Ok(path)
+}
+
 fn read_yaml<T: DeserializeOwned>(
-    cwd: &Path,
-    home: Option<&Path>,
+    source: &ConfigSource<'_>,
     relative: &Path,
 ) -> Result<(T, PathBuf)> {
-    let agents_relative = relative.strip_prefix("agents").unwrap_or(relative);
-    let mut paths = Vec::new();
-    for root in std::iter::once(cwd).chain(home.filter(|home| *home != cwd)) {
-        paths.push(root.join(".tapestry").join(relative));
-        paths.push(root.join(".agents").join(agents_relative));
-    }
+    let paths = match source {
+        ConfigSource::Trusted(root) => vec![trusted_file(root, &root.join(relative))?],
+        ConfigSource::Legacy { cwd, home } => {
+            let agents_relative = relative.strip_prefix("agents").unwrap_or(relative);
+            std::iter::once(*cwd)
+                .chain(home.filter(|home| home != cwd))
+                .flat_map(|root| {
+                    [
+                        root.join(".tapestry").join(relative),
+                        root.join(".agents").join(agents_relative),
+                    ]
+                })
+                .collect()
+        }
+    };
 
     for path in &paths {
         let contents = match fs::read_to_string(path) {
@@ -225,6 +299,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sandbox_uses_only_the_explicit_configuration_directory() {
+        let workspace = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let trusted = tempfile::tempdir().unwrap();
+        let local = workspace.path().join(".tapestry");
+        fs::create_dir(&local).unwrap();
+        fs::write(
+            local.join("config.yaml"),
+            "invalid where it must be ignored",
+        )
+        .unwrap();
+        fs::write(
+            trusted.path().join("config.yaml"),
+            "base_url: https://example.com/v1\napi_key: test-key\nmodel: trusted",
+        )
+        .unwrap();
+        fs::create_dir(trusted.path().join("agents")).unwrap();
+        fs::write(
+            trusted.path().join("agents/reviewer.yaml"),
+            "system_prompt: Trusted reviewer",
+        )
+        .unwrap();
+
+        let (provider, agent) = load_sandbox(
+            trusted.path(),
+            workspace.path(),
+            Some(output.path()),
+            Some("reviewer"),
+        )
+        .unwrap();
+        assert_eq!(provider.model, "trusted");
+        assert_eq!(agent.system_prompt, "Trusted reviewer");
+        for overlapping in [local.as_path(), output.path()] {
+            assert!(
+                load_sandbox(overlapping, workspace.path(), Some(output.path()), None)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("must be separate")
+            );
+        }
+        fs::remove_file(trusted.path().join("config.yaml")).unwrap();
+        assert!(load_sandbox(trusted.path(), workspace.path(), None, None)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains(
+                &trusted
+                    .path()
+                    .canonicalize()
+                    .unwrap()
+                    .join("config.yaml")
+                    .display()
+                    .to_string()
+            ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sandbox_rejects_configuration_links_outside_the_trusted_directory() {
+        let workspace = tempfile::tempdir().unwrap();
+        let trusted = tempfile::tempdir().unwrap();
+        let config = workspace.path().join("config.yaml");
+        fs::write(
+            &config,
+            "base_url: https://example.com/v1\napi_key: test-key\nmodel: example",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(config, trusted.path().join("config.yaml")).unwrap();
+        assert!(load_sandbox(trusted.path(), workspace.path(), None, None)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("must resolve inside --sandbox-config-dir"));
+    }
+
+    #[test]
     fn agent_allow_tools_defaults_subsets_empty_and_duplicates_map_to_the_profile_tool_list() {
         let cwd = tempfile::tempdir().unwrap();
         let agents = cwd.path().join(".agents");
@@ -252,7 +403,11 @@ mod tests {
                 format!("system_prompt: Review\n{config}"),
             )
             .unwrap();
-            let agent = load_agent(cwd.path(), None, "reviewer").unwrap();
+            let source = ConfigSource::Legacy {
+                cwd: cwd.path(),
+                home: None,
+            };
+            let agent = load_agent(&source, "reviewer").unwrap();
             assert_eq!(
                 {
                     let f = agent.profile().tool_filters;
@@ -288,7 +443,11 @@ mod tests {
                 format!("system_prompt: Review\nskills: [skills/review]\n{allow_tools}"),
             )
             .unwrap();
-            let agent = load_agent(cwd.path(), None, "reviewer").unwrap();
+            let source = ConfigSource::Legacy {
+                cwd: cwd.path(),
+                home: None,
+            };
+            let agent = load_agent(&source, "reviewer").unwrap();
             let skills = agent.skills().unwrap();
             assert!(
                 !skills.is_empty(),
@@ -318,9 +477,11 @@ mod tests {
             "allow_tools: [\"\"]",
         ] {
             fs::write(&path, format!("system_prompt: Review\n{config}")).unwrap();
-            let error = load_agent(cwd.path(), Some(home.path()), "reviewer")
-                .unwrap_err()
-                .to_string();
+            let source = ConfigSource::Legacy {
+                cwd: cwd.path(),
+                home: Some(home.path()),
+            };
+            let error = load_agent(&source, "reviewer").unwrap_err().to_string();
             assert!(error.contains(&path.display().to_string()), "{error}");
         }
     }
