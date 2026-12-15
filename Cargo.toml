@@ -2,6 +2,7 @@
 members = [
     "crates/tapestry-protocol",
     "crates/tapestry-core",
+    "crates/tapestry-sandbox",
     "crates/tapestry-adapter-agui",
     "crates/tapestry-adapter-a2a",
     "crates/tapestry-adapter-cli",

@@ -19,6 +19,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 tapestry-adapter-cli = { path = "../tapestry-adapter-cli" }
 tapestry-core = { path = "../tapestry-core" }
+tapestry-sandbox = { path = "../tapestry-sandbox" }
 tapestry-protocol.workspace = true
 
 [dev-dependencies]
