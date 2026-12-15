@@ -31,9 +31,15 @@ pub(crate) struct AgentConfig {
 }
 
 fn default_allow_tools() -> Vec<String> {
-    ["read_file", "write_file", "shell", LOAD_SKILL_TOOL_NAME]
-        .map(str::to_owned)
-        .to_vec()
+    [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "shell",
+        LOAD_SKILL_TOOL_NAME,
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
 impl AgentConfig {
@@ -128,8 +134,8 @@ fn load_agent(cwd: &Path, home: Option<&Path>, agent_name: &str) -> Result<Agent
     );
     for name in &agent.allow_tools {
         ensure!(
-            matches!(name.as_str(), "read_file" | "write_file" | "shell" | LOAD_SKILL_TOOL_NAME),
-            "{}: unknown tool `{name}` in allow_tools; expected read_file, write_file, shell, or load_skill",
+            matches!(name.as_str(), "read_file" | "write_file" | "edit_file" | "shell" | LOAD_SKILL_TOOL_NAME),
+            "{}: unknown tool `{name}` in allow_tools; expected read_file, write_file, edit_file, shell, or load_skill",
             agent_path.display()
         );
     }
@@ -226,7 +232,13 @@ mod tests {
         for (config, expected) in [
             (
                 "",
-                vec!["read_file", "write_file", "shell", LOAD_SKILL_TOOL_NAME],
+                vec![
+                    "read_file",
+                    "write_file",
+                    "edit_file",
+                    "shell",
+                    LOAD_SKILL_TOOL_NAME,
+                ],
             ),
             ("allow_tools: [read_file]", vec!["read_file"]),
             ("allow_tools: []", vec![]),

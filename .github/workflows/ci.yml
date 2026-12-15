@@ -29,6 +29,19 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  sandbox-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap python3
+      - name: Verify tool isolation against real Linux namespaces
+        env:
+          TAPESTRY_REQUIRE_SANDBOX_TEST: "1"
+        run: cargo test -p tapestry-sandbox tests::linux_boundary_end_to_end -- --exact --nocapture
+
   check-platforms:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

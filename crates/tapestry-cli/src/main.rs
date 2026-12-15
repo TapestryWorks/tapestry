@@ -1,6 +1,7 @@
 mod config;
 
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -9,10 +10,11 @@ use clap::{Parser, ValueEnum};
 use tapestry_adapter_cli::{CliEventAdapter, CliOutput};
 use tapestry_core::{
     AgentEngine, AgentProfile, EngineConfig, EventStore, EventSubscription, GenaiProviderConfig,
-    InMemoryEventStore, MemoryCompression, MemoryCompressionMode, OpenAiChatModel,
+    InMemoryEventStore, MemoryCompression, MemoryCompressionMode, OpenAiChatModel, Tool,
     TraceDestination, TraceReporter, TurnRequest,
 };
 use tapestry_protocol::{EventAdapter, EventMsg, SessionId, SessionSettings, SubmissionId};
+use tapestry_sandbox::{Sandbox, WorkspaceAccess};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -49,6 +51,18 @@ struct Args {
     /// Export this turn's trace. Repeat to enable both destinations.
     #[arg(long, value_enum)]
     trace: Vec<TraceBackend>,
+
+    /// Use Linux Bubblewrap for local tools, with the workspace read-only by default.
+    #[arg(long)]
+    sandbox: bool,
+
+    /// Make the sandbox workspace writable (trusted worktrees only).
+    #[arg(long, requires = "sandbox")]
+    sandbox_write: bool,
+
+    /// Optional existing, separate writable task directory mounted at /output.
+    #[arg(long, requires = "sandbox")]
+    sandbox_output: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -130,6 +144,22 @@ async fn run(args: Args) -> Result<()> {
     let compression = args.compression()?;
     let more_prompts = args.interactive.then(|| io::stdin().lock().lines());
     let cwd = std::env::current_dir().context("determine current working directory")?;
+    let tools = if args.sandbox {
+        Sandbox::bubblewrap(
+            &cwd,
+            args.sandbox_output.as_deref(),
+            if args.sandbox_write {
+                WorkspaceAccess::ReadWrite
+            } else {
+                WorkspaceAccess::ReadOnly
+            },
+        )
+        .await
+        .context("enable task sandbox")?
+        .tools()
+    } else {
+        config::AgentConfig::builtin_tools(&cwd)
+    };
     let home = std::env::home_dir();
     let (provider, agent_config) = config::load(&cwd, home.as_deref(), args.agent.as_deref())?;
     let reporter = if args.trace.is_empty() {
@@ -157,7 +187,7 @@ async fn run(args: Args) -> Result<()> {
             .into_iter()
             .map(Ok)
             .chain(more_prompts.into_iter().flatten()),
-        &cwd,
+        tools,
         SessionOutput {
             stdout: &mut io::stdout().lock(),
             turn_errors: args
@@ -185,7 +215,7 @@ async fn run_session(
     agent_config: config::AgentConfig,
     agent_name: Option<String>,
     prompts: impl IntoIterator<Item = io::Result<String>>,
-    cwd: &std::path::Path,
+    tools: Vec<Arc<dyn Tool>>,
     mut output: SessionOutput<'_>,
     reporter: Option<TraceReporter>,
     settings: SessionSettings,
@@ -212,7 +242,7 @@ async fn run_session(
         }
     };
     let mut engine_builder = AgentEngine::builder(Arc::new(client))
-        .tools(config::AgentConfig::builtin_tools(cwd))
+        .tools(tools)
         .skills(skills)
         .config(engine_config);
     if let Some(reporter) = &reporter {
@@ -491,7 +521,7 @@ mod tests {
                     agent_config,
                     args.agent.clone(),
                     prompts,
-                    cwd.path(),
+                    config::AgentConfig::builtin_tools(cwd.path()),
                     SessionOutput {
                         stdout: &mut output,
                         turn_errors: args

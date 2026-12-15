@@ -10,6 +10,7 @@ Tapestry is a composable Rust framework for building cross-platform AI agents. T
 |-------|----------------|----------------|
 | `tapestry-protocol` | `codex-protocol` | Submission Queue / Event Queue types (`Submission`, `Command`, `Event`, `EventMsg`), IDs, session settings |
 | `tapestry-core` | `codex-core` | Engine-managed request/session lifecycle, agent loop, model client trait, tool dispatch, process-level `AgentEngine` resource pool |
+| `tapestry-sandbox` | sandbox crates | Optional outer Tool adapter for Linux task-scoped shell, read, write and edit |
 | `tapestry-adapter-agui` | — | Maps Tapestry events to the AG-UI 1.0 event schema |
 | `tapestry-adapter-a2a` | — | Maps Tapestry events to the A2A 1.0 streaming response schema |
 | `tapestry-adapter-cli` | — | Filters and renders Tapestry events as human-readable command-line text (tool calls, tool results and assistant messages only) |
@@ -21,7 +22,6 @@ Future crates (not in scope for ALGO-14):
 | Planned crate | Codex analogue | Notes |
 |---------------|----------------|-------|
 | `tapestry-app-server` | `codex-app-server` | JSON-RPC long process for IDE/SDK integration |
-| `tapestry-sandbox-*` | sandbox crates | Platform sandboxing and process hardening |
 
 ## Core dependency direction
 

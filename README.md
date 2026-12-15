@@ -12,6 +12,7 @@ This repository contains the first-version agent kernel inspired by [OpenAI Code
 |-------|-------------|
 | [`tapestry-protocol`](crates/tapestry-protocol) | SQ/EQ protocol types (`Submission`, `Command`, `Event`, `EventMsg`) |
 | [`tapestry-core`](crates/tapestry-core) | Session lifecycle, agent loop, model + tool interfaces |
+| [`tapestry-sandbox`](crates/tapestry-sandbox) | Task-scoped sandboxed shell and file tools (optional Linux backend) |
 | [`tapestry-adapter-agui`](crates/tapestry-adapter-agui) | Tapestry event stream to AG-UI 1.0 events |
 | [`tapestry-adapter-a2a`](crates/tapestry-adapter-a2a) | Tapestry event stream to A2A 1.0 streaming responses |
 | [`tapestry-cli`](crates/tapestry-cli) | Run an agent in the terminal with single-turn or interactive input |
@@ -601,6 +602,40 @@ Relative file paths are resolved against that directory; absolute paths
 and parent traversal are supported. The working directory is not a sandbox:
 these tools use the host process's permissions. Shell timeout/cancellation kills
 the direct child, but does not guarantee termination of descendant processes.
+
+## Task-scoped sandbox tools
+
+On Linux x86-64 or AArch64, install modern Bubblewrap (`/usr/bin/bwrap` with
+`--disable-userns`), enable unprivileged user namespaces according to the
+host's policy, and install `/usr/bin/python3`. From a dedicated worktree:
+
+```bash
+out=$(mktemp -d)
+tapestry-cli --sandbox --sandbox-output "$out" -p "Inspect the code and write /output/review.md"
+```
+
+`--sandbox` **replaces** the CLI's host tools with `shell`, `read_file`,
+`write_file`, and `edit_file`. It makes `/workspace` read-only by default;
+`--sandbox-write` explicitly enables workspace writes. `/output`, when
+set, is an existing, separate writable directory. File paths are relative to
+`/workspace` or absolute under `/workspace` and `/output`. File tools
+reject symlinks and use UTF-8 (1 MiB cap); `edit_file` requires one exact
+match. The runtime denies socket creation, strips inherited environment
+variables, limits command duration and captured output, and fails closed
+if it cannot start. The CLI's pre-existing behavior is unchanged without
+`--sandbox`. An explicit agent YAML allowlist must include `edit_file` if that agent should edit files in sandbox mode.
+
+Rust applications can use
+`Sandbox::bubblewrap(&worktree, Some(&output), WorkspaceAccess::ReadOnly).await?`
+and pass `sandbox.tools()` to `AgentEngineBuilder::tools`. Register the
+sandbox tools **instead of**, not alongside, equivalent host tools.
+Only mount task data the agent may read: use a dedicated, host-controlled
+worktree or prepared copy and an empty output directory; do not mount secrets,
+nested mounts, host service sockets, or directories populated with links to
+sensitive data. Restrict other tools separately. The wrapper does not sandbox
+MCP servers, model/API traffic, or the Tapestry server. Text read by the agent
+can still be sent to its configured model. This is not a resource-quota or multi-tenant isolation system. macOS and Windows currently
+reject sandbox mode; use a Linux execution host instead.
 
 ## Agent trace export
 
