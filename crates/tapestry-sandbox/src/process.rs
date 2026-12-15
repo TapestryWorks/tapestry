@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use crate::{Sandbox, SandboxError};
 
 pub(crate) const LIMIT: usize = 1024 * 1024;
@@ -22,7 +20,7 @@ impl Sandbox {
         &self,
         _args: &[&str],
         _input: Option<Vec<u8>>,
-        _timeout: Duration,
+        _timeout: std::time::Duration,
     ) -> Result<Output, SandboxError> {
         let _ = (&self.workspace, &self.output, self.access);
         Err(SandboxError::Unsupported)
