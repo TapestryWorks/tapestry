@@ -564,6 +564,10 @@ protocol adapter's mapping and tests.
 
 ## Development
 
+### Runnable examples for new features
+
+Every new feature must add or update a runnable example under the owning crate’s `examples/` directory in the same PR. Demonstrate the new behavior through its public entry point. Document the command, prerequisites, and expected outcome; prefer mocks or local data where possible. Run the example and include its path, command, and result in the PR description. Examples complement, rather than replace, tests. See [AGENTS.md](AGENTS.md) for the full maintenance requirements.
+
 ```bash
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
