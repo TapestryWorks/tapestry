@@ -33,13 +33,18 @@ impl ServerState {
         admission: &crate::task_db::Admission,
         resume: bool,
     ) -> Result<Turn, ApiError> {
-        let (store, namespace): (std::sync::Arc<dyn EventStore>, _) = if self.tasks.db.is_some() {
-            (self.store.clone(), Some(self.a2a_namespace()))
+        let store: std::sync::Arc<dyn EventStore> = if let Some(db) = &self.tasks.db {
+            std::sync::Arc::new(crate::task_db::WitnessedStore {
+                inner: tapestry_core::NamespacedEventStore::new(
+                    self.store.clone(),
+                    &self.a2a_namespace(),
+                ),
+                db: db.clone(),
+            })
         } else {
-            (std::sync::Arc::new(InMemoryEventStore::new()), None)
+            std::sync::Arc::new(InMemoryEventStore::new())
         };
         let mut request = TurnRequest::new(admission.content.clone(), store);
-        request.namespace = namespace;
         request.session_id = Some(admission.session);
         request.turn_id = Some(admission.id);
         request.settings = admission.settings.clone();
@@ -72,29 +77,53 @@ impl ServerState {
             if task.snapshot().task.status.state != tapestry_adapter_a2a::TaskState::Working {
                 continue;
             }
+            let lease = match store.acquire_session(admission.session).await {
+                Ok(lease) => lease,
+                Err(tapestry_core::CoreError::TurnInProgress) => {
+                    tracing::warn!(task_id=%admission.id, "A2A task session busy; leaving saved projection unchanged");
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             let mut events = store.read_after(admission.session, 0).await?;
+            if events.is_empty()
+                || db
+                    .witness(admission.session, &events, task.cursor())
+                    .is_err()
+                || !valid_task_log(&admission, &events)
+            {
+                task.fail_restart("event store checkpoint missing or inconsistent; inspect the databases before retrying");
+                continue;
+            }
             events.retain(|e| e.turn_id == Some(admission.id));
             for event in &mut events {
                 if let EventMsg::Error(error) = &mut event.msg {
                     error.message = "agent turn failed".into();
                 }
             }
-            let adapter = task.replay(&events);
-            if task.snapshot().task.status.state != tapestry_adapter_a2a::TaskState::Working {
+            if events.last().is_some_and(|e| {
+                matches!(
+                    e.msg,
+                    EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_) | EventMsg::Error(_)
+                )
+            }) {
+                task.replay(&events);
                 continue;
             }
-            if events.is_empty() {
-                task.fail_restart(
-                    "no execution checkpoint found; inspect the event store before retrying",
-                );
-                continue;
-            }
+            drop(lease);
             match self.start_a2a(&admission, true).await {
                 Ok(turn) => {
+                    let adapter = task.replay(&events);
                     task.set_abort(turn.abort_handle());
                     tokio::spawn(task.run(turn, adapter));
                 }
-                Err(_) => task.fail_restart("execution interrupted outside a verified checkpoint; reconcile prior side effects before retrying"),
+                Err(error) if error.status == axum::http::StatusCode::CONFLICT => {
+                    tracing::warn!(task_id=%admission.id, "A2A task acquired elsewhere; leaving saved projection unchanged");
+                }
+                Err(_) => {
+                    task.replay(&events);
+                    task.fail_restart("execution interrupted outside a verified checkpoint; reconcile prior side effects before retrying");
+                }
             }
         }
         Ok(())
@@ -170,7 +199,15 @@ impl Turn {
             let submission_id = turn.execution.submission_id;
             loop {
                 let event = if completed {
-                    turn.execution.events().next().await
+                    match tokio::time::timeout(
+                        std::time::Duration::from_millis(500),
+                        turn.execution.events().next(),
+                    )
+                    .await
+                    {
+                        Ok(event) => event,
+                        Err(_) => return Some((Err(ApiError::internal()), None)),
+                    }
                 } else {
                     tokio::select! {
                         biased;
@@ -215,6 +252,44 @@ impl Turn {
             }
         })
     }
+}
+
+fn valid_task_log(admission: &crate::task_db::Admission, events: &[Event]) -> bool {
+    let mut submission = None;
+    let mut started = false;
+    let mut user = false;
+    let mut terminal = false;
+    for e in events {
+        if e.session_id != admission.session || terminal {
+            return false;
+        }
+        match e.turn_id {
+            None if matches!(e.msg, EventMsg::SessionConfigured(_)) => continue,
+            Some(id) if id == admission.id => {}
+            _ => return false,
+        }
+        if submission.get_or_insert(e.id) != &e.id {
+            return false;
+        }
+        match &e.msg {
+            EventMsg::TurnStarted(_) if !started => started = true,
+            EventMsg::EnvironmentContextUpdated(_) if started => {}
+            EventMsg::UserMessage(msg)
+                if started && !user && msg.content == admission.content && msg.name.is_none() =>
+            {
+                user = true
+            }
+            EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_) | EventMsg::Error(_) if user => {
+                terminal = true
+            }
+            EventMsg::TurnStarted(_)
+            | EventMsg::UserMessage(_)
+            | EventMsg::SessionConfigured(_) => return false,
+            _ if user => {}
+            _ => return false,
+        }
+    }
+    started && user
 }
 
 fn core_failure(error: tapestry_core::CoreError) -> ApiError {

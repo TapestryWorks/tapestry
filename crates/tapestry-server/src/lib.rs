@@ -120,11 +120,13 @@ pub async fn durable_router(
     }
     let task_path = task_db.as_ref().to_owned();
     let events = event_path.canonicalize()?;
+    let event_identity = store.database_identity().await?;
     let agent_id = agent_id.into();
     let db_agent = agent_id.clone();
-    let db =
-        tokio::task::spawn_blocking(move || task_db::TaskDb::open(&task_path, &events, &db_agent))
-            .await??;
+    let db = tokio::task::spawn_blocking(move || {
+        task_db::TaskDb::open(&task_path, &events, &event_identity, &db_agent)
+    })
+    .await??;
     let state = ServerState {
         config,
         engine,

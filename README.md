@@ -100,7 +100,10 @@ The durable runtime stores admission, ownership, task state and the A2A
 artifact projection in `--a2a-task-db` (default: `EVENT_DB.a2a`), and turn
 events in `--event-db`. Keep both SQLite databases and the same agent ID and
 agent configuration across restarts. One running process may own a task DB.
-It retains terminal tasks; allow for database growth. The 256-task limit
+The task DB requires SQLite DELETE journal mode and is bound to the agent
+and the event DB generation; it fails closed if the event file is replaced.
+Back up both databases together while stopped. It retains terminal tasks;
+allow for database growth. The 256-task limit
 applies to concurrently active tasks in durable mode.
 
 The default ReAct policy can resume after a fully recorded tool batch and

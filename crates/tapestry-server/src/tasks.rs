@@ -320,17 +320,26 @@ impl TrackedTask {
         self.finish(&mut state, next);
     }
 
+    pub fn cursor(&self) -> u64 {
+        self.state.lock().unwrap().cursor
+    }
+
     pub fn replay(&self, events: &[tapestry_protocol::Event]) -> A2aAdapter {
         let mut adapter = A2aAdapter::new();
-        {
-            let mut state = self.state.lock().unwrap();
-            state.snapshot.artifacts = Some(Vec::new());
-            state.finished_artifacts.clear();
-            state.cursor = 0;
-        }
+        let persisted = self.cursor();
         for event in events {
             for frame in adapter.adapt(event) {
-                self.record(frame, event.log_position);
+                if event.log_position > persisted {
+                    self.record(frame, event.log_position);
+                } else if let StreamResponse::ArtifactUpdate(update) = frame {
+                    if update.last_chunk {
+                        self.state
+                            .lock()
+                            .unwrap()
+                            .finished_artifacts
+                            .insert(update.artifact.artifact_id);
+                    }
+                }
             }
         }
         adapter
@@ -338,7 +347,16 @@ impl TrackedTask {
 
     pub async fn run(self: Arc<Self>, turn: Turn, mut adapter: A2aAdapter) {
         let mut events = Box::pin(turn.events());
-        while let Some(Ok(event)) = events.next().await {
+        let mut completion = self.completed.subscribe();
+        loop {
+            let event = tokio::select! {
+                biased;
+                _ = completion.wait_for(|done| *done) => return,
+                event = events.next() => event,
+            };
+            let Some(Ok(event)) = event else {
+                break;
+            };
             for update in adapter.adapt(&event) {
                 self.record(update, event.log_position);
             }
