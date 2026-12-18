@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tapestry_adapter_a2a::TaskState;
-use tapestry_protocol::{Command, TurnId};
+use tapestry_protocol::TurnId;
 
 use crate::{
     sse,
@@ -185,23 +185,59 @@ async fn start(
         return Err(ApiError::bad_request("messageId and text parts must be non-empty").into());
     }
 
-    let id = TurnId::new();
-    let turn = state
-        .start(Command::StartTurn {
-            content,
-            name: None,
-            turn_id: Some(id),
-        })
-        .await?;
-    let task = state
-        .tasks
-        .insert(id, owner, &turn)
-        .ok_or_else(|| ApiError {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            message: "too many active tasks".into(),
-        })?;
+    if state.require_principal && owner.is_none() {
+        return Err(A2aError::protocol(
+            StatusCode::UNAUTHORIZED,
+            "missing caller identity",
+            "UNAUTHENTICATED",
+        ));
+    }
+    let admission = crate::task_db::Admission {
+        id: TurnId::new(),
+        session: tapestry_protocol::SessionId::new(),
+        owner: owner.map(|owner| owner.0),
+        content,
+        settings: state.config.settings.clone(),
+    };
+    let task = state.tasks.insert(&admission)?;
+    if task.is_durable() {
+        let subscription = task.subscription();
+        let worker = task.clone();
+        tokio::spawn(async move {
+            let lifecycle = worker.lifecycle.lock().await;
+            if worker.snapshot().task.status.state != tapestry_adapter_a2a::TaskState::Working {
+                return;
+            }
+            match state.start_a2a(&admission, false).await {
+                Ok(turn) => {
+                    worker.set_abort(turn.abort_handle());
+                    drop(lifecycle);
+                    worker
+                        .run(turn, tapestry_adapter_a2a::A2aAdapter::new())
+                        .await;
+                }
+                Err(_) => worker.fail_restart("unable to start task"),
+            }
+        });
+        return Ok((
+            task,
+            subscription,
+            request.configuration.return_immediately == Some(true),
+        ));
+    }
+    let turn = match state.start_a2a(&admission, false).await {
+        Ok(turn) => turn,
+        Err(error) => {
+            task.fail_restart("unable to start task");
+            return Err(error.into());
+        }
+    };
+    task.set_abort(turn.abort_handle());
     let subscription = task.subscription();
-    tokio::spawn(task.clone().run(turn));
+    tokio::spawn(
+        task.clone()
+            .run(turn, tapestry_adapter_a2a::A2aAdapter::new()),
+    );
     Ok((
         task,
         subscription,
@@ -218,8 +254,8 @@ async fn stream_message(
 ) -> Result<Response, A2aError> {
     check_version(&headers, &uri)?;
     let (task, subscription, _) = start(state, request, owner.map(|owner| owner.0)).await?;
-    let guard = CancelOnDrop(task.clone());
-    Ok(sse(subscription.events(task, Some(guard))))
+    let guard = (!task.is_durable()).then(|| CancelOnDrop(task.clone()));
+    Ok(sse(subscription.events(task, guard)))
 }
 
 async fn send_message(
@@ -235,7 +271,7 @@ async fn send_message(
     let snapshot = if return_immediately {
         subscription.initial_snapshot().clone()
     } else {
-        let _guard = CancelOnDrop(task.clone());
+        let _guard = (!task.is_durable()).then(|| CancelOnDrop(task.clone()));
         task.wait().await
     };
     Ok(a2a_json(json!({"task": snapshot})))
@@ -323,13 +359,16 @@ async fn task_action(
         .ok_or_else(A2aError::task_not_found)?;
     let task = find_task(&state, id, owner.as_ref().map(|owner| &owner.0))?;
     match action {
-        "cancel" => task.cancel().map(a2a_json).ok_or_else(|| {
-            A2aError::protocol(
-                StatusCode::BAD_REQUEST,
-                "task cannot be canceled",
-                "TASK_NOT_CANCELABLE",
-            )
-        }),
+        "cancel" => {
+            let _lifecycle = task.lifecycle.lock().await;
+            task.cancel()?.map(a2a_json).ok_or_else(|| {
+                A2aError::protocol(
+                    StatusCode::BAD_REQUEST,
+                    "task cannot be canceled",
+                    "TASK_NOT_CANCELABLE",
+                )
+            })
+        }
         "subscribe" => {
             let subscription = task.subscription();
             if subscription.terminal() {
@@ -346,6 +385,9 @@ fn find_task(
     id: &str,
     owner: Option<&A2aTaskPrincipal>,
 ) -> Result<Arc<TrackedTask>, A2aError> {
+    if state.require_principal && owner.is_none() {
+        return Err(A2aError::task_not_found());
+    }
     id.parse()
         .ok()
         .and_then(|id| state.tasks.get(id, owner))

@@ -6,9 +6,10 @@ use std::{
     },
 };
 
+use crate::task_db::{Admission, TaskDb};
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::{stream, Stream, StreamExt};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tapestry_adapter_a2a::{
     A2aAdapter, Artifact, StreamResponse, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus,
     TaskStatusUpdateEvent,
@@ -28,9 +29,10 @@ const BUFFERED_UPDATES: usize = 64;
 pub(crate) struct TaskStore {
     tasks: Mutex<HashMap<TurnId, Arc<TrackedTask>>>,
     updates: Arc<AtomicU64>,
+    pub(crate) db: Option<Arc<TaskDb>>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct TaskSnapshot {
     #[serde(flatten)]
     pub task: Task,
@@ -40,7 +42,9 @@ pub(crate) struct TaskSnapshot {
 
 pub(crate) struct TrackedTask {
     owner: Option<A2aTaskPrincipal>,
-    abort: AbortHandle,
+    abort: Mutex<Option<AbortHandle>>,
+    pub(crate) lifecycle: tokio::sync::Mutex<()>,
+    db: Option<Arc<TaskDb>>,
     state: Mutex<TaskStateData>,
     completed: watch::Sender<bool>,
     updates: broadcast::Sender<StreamResponse>,
@@ -50,6 +54,7 @@ pub(crate) struct TrackedTask {
 struct TaskStateData {
     snapshot: TaskSnapshot,
     updated_at: u64,
+    cursor: u64,
     status_time: DateTime<Utc>,
     finished_artifacts: HashSet<String>,
 }
@@ -71,47 +76,109 @@ pub(crate) struct TaskListOptions<'a> {
 }
 
 impl TaskStore {
-    pub fn insert(
+    pub fn durable(db: TaskDb) -> Self {
+        Self {
+            db: Some(Arc::new(db)),
+            ..Self::default()
+        }
+    }
+
+    pub fn restore(
         &self,
-        id: TurnId,
-        owner: Option<A2aTaskPrincipal>,
-        turn: &Turn,
-    ) -> Option<Arc<TrackedTask>> {
+        admission: &Admission,
+        snapshot: TaskSnapshot,
+        seq: u64,
+        cursor: u64,
+    ) -> Arc<TrackedTask> {
+        self.updates
+            .fetch_max(seq.saturating_add(1), Ordering::Relaxed);
+        let task = self.track(admission, snapshot, seq, cursor);
+        self.tasks
+            .lock()
+            .unwrap()
+            .insert(admission.id, task.clone());
+        task
+    }
+
+    fn track(
+        &self,
+        admission: &Admission,
+        snapshot: TaskSnapshot,
+        seq: u64,
+        cursor: u64,
+    ) -> Arc<TrackedTask> {
+        let terminal = snapshot.terminal();
+        let status_time = snapshot
+            .task
+            .status
+            .timestamp
+            .as_deref()
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&Utc))
+            .unwrap_or_else(Utc::now);
+        Arc::new(TrackedTask {
+            owner: admission.owner.clone().map(A2aTaskPrincipal),
+            abort: Mutex::new(None),
+            lifecycle: tokio::sync::Mutex::new(()),
+            db: self.db.clone(),
+            state: Mutex::new(TaskStateData {
+                snapshot,
+                updated_at: seq,
+                cursor,
+                status_time,
+                finished_artifacts: HashSet::new(),
+            }),
+            completed: watch::channel(terminal).0,
+            updates: broadcast::channel(BUFFERED_UPDATES).0,
+            sequence: self.updates.clone(),
+        })
+    }
+
+    pub fn insert(&self, admission: &Admission) -> Result<Arc<TrackedTask>, ApiError> {
         let mut tasks = self.tasks.lock().expect("task store mutex poisoned");
-        if tasks.len() == MAX_TASKS {
+        let too_many = || ApiError {
+            status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            message: "too many active tasks".into(),
+        };
+        if self.db.is_none() && tasks.len() >= MAX_TASKS {
             let oldest = tasks
                 .iter()
                 .filter_map(|(id, task)| {
-                    let state = task.state.lock().expect("task mutex poisoned");
+                    let state = task.state.lock().unwrap();
                     state.snapshot.terminal().then_some((*id, state.updated_at))
                 })
-                .min_by_key(|(_, updated_at)| *updated_at)?
+                .min_by_key(|(_, updated_at)| *updated_at)
+                .ok_or_else(too_many)?
                 .0;
             tasks.remove(&oldest);
+        } else if self.db.is_some()
+            && tasks
+                .values()
+                .filter(|task| !task.snapshot().terminal())
+                .count()
+                >= MAX_TASKS
+        {
+            return Err(too_many());
         }
         let now = Utc::now();
-        let task = Arc::new(TrackedTask {
-            owner,
-            abort: turn.abort_handle(),
-            state: Mutex::new(TaskStateData {
-                snapshot: TaskSnapshot {
-                    task: Task {
-                        id: id.to_string(),
-                        context_id: turn.session_id.to_string(),
-                        status: status(TaskState::Working, now),
-                    },
-                    artifacts: Some(Vec::new()),
-                },
-                updated_at: self.updates.fetch_add(1, Ordering::Relaxed),
-                status_time: now,
-                finished_artifacts: HashSet::new(),
-            }),
-            completed: watch::channel(false).0,
-            updates: broadcast::channel(BUFFERED_UPDATES).0,
-            sequence: self.updates.clone(),
-        });
-        tasks.insert(id, task.clone());
-        Some(task)
+        let snapshot = TaskSnapshot {
+            task: Task {
+                id: admission.id.to_string(),
+                context_id: admission.session.to_string(),
+                status: status(TaskState::Working, now),
+            },
+            artifacts: Some(Vec::new()),
+        };
+        let seq = self.updates.fetch_add(1, Ordering::Relaxed);
+        if let Some(db) = &self.db {
+            db.admit(admission, &snapshot, seq).map_err(|error| {
+                tracing::error!(%error, "persist task admission");
+                ApiError::internal()
+            })?;
+        }
+        let task = self.track(admission, snapshot, seq, 0);
+        tasks.insert(admission.id, task.clone());
+        Ok(task)
     }
 
     pub fn get(&self, id: TurnId, owner: Option<&A2aTaskPrincipal>) -> Option<Arc<TrackedTask>> {
@@ -176,6 +243,10 @@ impl TaskStore {
 }
 
 impl TrackedTask {
+    pub fn is_durable(&self) -> bool {
+        self.db.is_some()
+    }
+
     pub fn snapshot(&self) -> TaskSnapshot {
         self.state
             .lock()
@@ -190,25 +261,86 @@ impl TrackedTask {
         self.snapshot()
     }
 
-    pub fn cancel(&self) -> Option<TaskSnapshot> {
+    pub fn cancel(&self) -> Result<Option<TaskSnapshot>, ApiError> {
         let mut state = self.state.lock().expect("task mutex poisoned");
         match state.snapshot.task.status.state {
             TaskState::Working => {
-                self.abort.abort();
-                self.finish(&mut state, status(TaskState::Canceled, Utc::now()));
+                let now = Utc::now();
+                let seq = self.sequence.fetch_add(1, Ordering::Relaxed);
+                let mut snapshot = state.snapshot.clone();
+                snapshot.task.status = status(TaskState::Canceled, now);
+                // Persist cancellation before acknowledging or aborting. A
+                // restart between these operations must never revive the task.
+                if let Some(db) = &self.db {
+                    db.save(&snapshot.task.id, &snapshot, seq, state.cursor)
+                        .map_err(|error| {
+                            tracing::error!(%error, "persist A2A cancellation");
+                            ApiError::internal()
+                        })?;
+                }
+                if let Some(abort) = self.abort.lock().unwrap().as_ref() {
+                    abort.abort();
+                }
+                state.snapshot = snapshot;
+                state.status_time = now;
+                state.updated_at = seq;
+                let _ = self.updates.send(status_update(&state.snapshot.task));
+                self.completed.send_replace(true);
             }
             TaskState::Canceled => {}
-            _ => return None,
+            _ => return Ok(None),
         }
-        Some(state.snapshot.clone())
+        Ok(Some(state.snapshot.clone()))
     }
 
-    pub async fn run(self: Arc<Self>, turn: Turn) {
-        let mut events = Box::pin(turn.events());
+    pub fn set_abort(&self, abort: AbortHandle) {
+        let state = self.state.lock().unwrap();
+        if state.snapshot.terminal() {
+            abort.abort();
+        }
+        *self.abort.lock().unwrap() = Some(abort);
+    }
+
+    pub fn fail_restart(&self, message: &str) {
+        use tapestry_adapter_a2a::{Message, Part, Role};
+        let mut state = self.state.lock().unwrap();
+        if state.snapshot.terminal() {
+            return;
+        }
+        let mut next = status(TaskState::Failed, Utc::now());
+        next.message = Some(Message {
+            message_id: format!("{}:restart", state.snapshot.task.id),
+            task_id: state.snapshot.task.id.clone(),
+            context_id: state.snapshot.task.context_id.clone(),
+            role: Role::Agent,
+            parts: vec![Part {
+                text: message.into(),
+            }],
+        });
+        self.finish(&mut state, next);
+    }
+
+    pub fn replay(&self, events: &[tapestry_protocol::Event]) -> A2aAdapter {
         let mut adapter = A2aAdapter::new();
+        {
+            let mut state = self.state.lock().unwrap();
+            state.snapshot.artifacts = Some(Vec::new());
+            state.finished_artifacts.clear();
+            state.cursor = 0;
+        }
+        for event in events {
+            for frame in adapter.adapt(event) {
+                self.record(frame, event.log_position);
+            }
+        }
+        adapter
+    }
+
+    pub async fn run(self: Arc<Self>, turn: Turn, mut adapter: A2aAdapter) {
+        let mut events = Box::pin(turn.events());
         while let Some(Ok(event)) = events.next().await {
             for update in adapter.adapt(&event) {
-                self.record(update);
+                self.record(update, event.log_position);
             }
         }
         let mut state = self.state.lock().expect("task mutex poisoned");
@@ -217,11 +349,12 @@ impl TrackedTask {
         }
     }
 
-    fn record(&self, update: StreamResponse) {
+    fn record(&self, update: StreamResponse, cursor: u64) {
         let mut state = self.state.lock().expect("task mutex poisoned");
         if state.snapshot.terminal() {
             return;
         }
+        state.cursor = cursor;
         match update {
             StreamResponse::Task(_) => {}
             StreamResponse::StatusUpdate(update) => self.finish(&mut state, update.status),
@@ -245,7 +378,21 @@ impl TrackedTask {
                     artifacts.push(update.artifact.clone());
                 }
                 state.updated_at = self.sequence.fetch_add(1, Ordering::Relaxed);
+                self.persist(&state);
                 let _ = self.updates.send(StreamResponse::ArtifactUpdate(update));
+            }
+        }
+    }
+
+    fn persist(&self, state: &TaskStateData) {
+        if let Some(db) = &self.db {
+            if let Err(error) = db.save(
+                &state.snapshot.task.id,
+                &state.snapshot,
+                state.updated_at,
+                state.cursor,
+            ) {
+                tracing::error!(%error, task_id=%state.snapshot.task.id, "persist A2A projection");
             }
         }
     }
@@ -255,6 +402,7 @@ impl TrackedTask {
         status.timestamp = Some(timestamp(state.status_time));
         state.snapshot.task.status = status;
         state.updated_at = self.sequence.fetch_add(1, Ordering::Relaxed);
+        self.persist(state);
         let _ = self.updates.send(status_update(&state.snapshot.task));
         self.completed.send_replace(true);
     }
@@ -379,6 +527,6 @@ pub(crate) struct CancelOnDrop(pub Arc<TrackedTask>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
-        self.0.cancel();
+        let _ = self.0.cancel();
     }
 }

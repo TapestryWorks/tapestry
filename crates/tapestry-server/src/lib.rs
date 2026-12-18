@@ -1,6 +1,7 @@
 //! HTTP entry points for a Tapestry agent.
 
 mod a2a;
+mod task_db;
 mod tasks;
 mod turn;
 
@@ -82,14 +83,7 @@ pub fn router_with_agent_store(
     agent_id: impl Into<String>,
     require_principal: bool,
 ) -> Router {
-    let mut app = Router::new().route("/healthz", get(|| async { Json(json!({"status": "ok"})) }));
-    if config.protocols.contains(&Protocol::Msg) {
-        app = app.route("/msg", post(native_msg));
-    }
-    if config.protocols.contains(&Protocol::A2a) {
-        app = app.merge(a2a::routes());
-    }
-    app.with_state(ServerState {
+    build_router(ServerState {
         config,
         engine,
         store,
@@ -97,6 +91,61 @@ pub fn router_with_agent_store(
         require_principal,
         tasks: Arc::new(tasks::TaskStore::default()),
     })
+}
+
+/// Build a server with persistent A2A task admission and SQLite events.
+/// The task database is single-owner. Keep both database files across restarts.
+pub async fn durable_router(
+    config: ServerConfig,
+    engine: Arc<AgentEngine>,
+    event_db: impl AsRef<std::path::Path>,
+    task_db: impl AsRef<std::path::Path>,
+    agent_id: impl Into<String>,
+    require_principal: bool,
+) -> anyhow::Result<Router> {
+    let event_path = event_db.as_ref();
+    anyhow::ensure!(
+        event_path.as_os_str() != ":memory:",
+        "A2A event store must be persistent"
+    );
+    let store = Arc::new(tapestry_core::SqliteEventStore::open(event_path).await?);
+    if !config.protocols.contains(&Protocol::A2a) {
+        return Ok(router_with_agent_store(
+            config,
+            engine,
+            store,
+            agent_id,
+            require_principal,
+        ));
+    }
+    let task_path = task_db.as_ref().to_owned();
+    let events = event_path.canonicalize()?;
+    let agent_id = agent_id.into();
+    let db_agent = agent_id.clone();
+    let db =
+        tokio::task::spawn_blocking(move || task_db::TaskDb::open(&task_path, &events, &db_agent))
+            .await??;
+    let state = ServerState {
+        config,
+        engine,
+        store,
+        agent_id,
+        require_principal,
+        tasks: Arc::new(tasks::TaskStore::durable(db)),
+    };
+    state.recover_tasks().await?;
+    Ok(build_router(state))
+}
+
+fn build_router(state: ServerState) -> Router {
+    let mut app = Router::new().route("/healthz", get(|| async { Json(json!({"status": "ok"})) }));
+    if state.config.protocols.contains(&Protocol::Msg) {
+        app = app.route("/msg", post(native_msg));
+    }
+    if state.config.protocols.contains(&Protocol::A2a) {
+        app = app.merge(a2a::routes());
+    }
+    app.with_state(state)
 }
 
 #[derive(Deserialize)]

@@ -51,6 +51,7 @@ pub struct AgentEngine {
     tools: Arc<Tools>,
     skills: Arc<Skills>,
     agent_kinds: BTreeMap<String, AgentFactory>,
+    stock_react: AgentFactory,
     middlewares: Vec<Arc<dyn Middleware>>,
     config: ArcSwap<EngineConfig>,
     history_recall: bool,
@@ -71,6 +72,7 @@ impl AgentEngine {
             tools,
             skills: Arc::new(Skills::default()),
             agent_kinds: builder.agent_kinds,
+            stock_react: builder.stock_react,
             middlewares: Vec::new(),
             config: ArcSwap::new(Arc::new(EngineConfig::default())),
             history_recall: false,
@@ -207,6 +209,13 @@ impl AgentEngine {
             .collect()
     }
 
+    pub(crate) fn supports_checkpoint(&self, resources: &TurnResources) -> bool {
+        Arc::ptr_eq(&self.stock_react, &resources.factory)
+            && resources.middlewares.is_empty()
+            && !self.history_recall
+            && !resources.config.personal_memory
+    }
+
     /// Drive one turn with already-resolved resources.
     pub(crate) async fn forward(
         &self,
@@ -238,6 +247,7 @@ pub struct AgentEngineBuilder {
     skills: Vec<Arc<dyn Skill>>,
     mcp_servers: Vec<Arc<dyn McpServer>>,
     agent_kinds: BTreeMap<String, AgentFactory>,
+    stock_react: AgentFactory,
     middlewares: Vec<Arc<dyn Middleware>>,
     config: EngineConfig,
     history_recall: bool,
@@ -258,6 +268,7 @@ impl AgentEngineBuilder {
             tools: Vec::new(),
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            stock_react: agent_kinds[REACT_AGENT_KIND].clone(),
             agent_kinds,
             middlewares: Vec::new(),
             config: EngineConfig::default(),
@@ -391,6 +402,7 @@ impl AgentEngineBuilder {
             tools: Arc::new(tools),
             skills: Arc::new(skills),
             agent_kinds: self.agent_kinds,
+            stock_react: self.stock_react,
             middlewares: self.middlewares,
             config: ArcSwap::new(Arc::new(self.config)),
             history_recall: self.history_recall,

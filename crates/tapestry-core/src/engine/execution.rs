@@ -115,6 +115,15 @@ impl EngineExecution {
 }
 
 impl AgentEngine {
+    /// Continue a stock ReAct turn from a complete tool batch. Returns an error
+    /// when the event log cannot prove it is safe to resume.
+    pub async fn resume_checkpoint(
+        self: &Arc<Self>,
+        request: TurnRequest,
+    ) -> Result<EngineExecution, CoreError> {
+        self.execute(request, true).await
+    }
+
     /// Start a turn through the engine-managed execution boundary.
     ///
     /// The engine acquires the namespaced session lease before replay and
@@ -123,6 +132,14 @@ impl AgentEngine {
     pub async fn start_turn(
         self: &Arc<Self>,
         request: TurnRequest,
+    ) -> Result<EngineExecution, CoreError> {
+        self.execute(request, false).await
+    }
+
+    async fn execute(
+        self: &Arc<Self>,
+        request: TurnRequest,
+        resume: bool,
     ) -> Result<EngineExecution, CoreError> {
         validate_request(&request)?;
         let TurnRequest {
@@ -153,9 +170,19 @@ impl AgentEngine {
 
         let lease = store.acquire_session(session_id).await?;
         let events = store.read_after(session_id, 0).await?;
-        ensure_task_is_new(&events, turn_id)?;
+        let checkpoint = if resume {
+            Some(crate::turn::driver::Checkpoint::from_events(
+                &events, turn_id,
+            )?)
+        } else {
+            ensure_task_is_new(&events, turn_id)?;
+            None
+        };
         let history = SessionHistory::from_events(&events);
         let resources = self.resolve(profile.as_deref(), &settings)?;
+        if resume && !self.supports_checkpoint(&resources) {
+            return Err(CoreError::InvalidInput("checkpoint recovery requires the stock ReAct policy without custom middleware or recall".into()));
+        }
         let cursor = history.cursor;
         let mut recorder = Recorder::with_projection(
             store.clone(),
@@ -176,7 +203,9 @@ impl AgentEngine {
             }))
             .await?;
 
-        let submission_id = SubmissionId::new();
+        let submission_id = checkpoint
+            .as_ref()
+            .map_or_else(SubmissionId::new, |c| c.submission_id);
         let engine = self.clone();
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let worker = tokio::spawn(async move {
@@ -186,16 +215,27 @@ impl AgentEngine {
                 session_id,
                 task_id: turn_id,
             };
-            let result = identity
-                .scope(engine.forward(
-                    &mut recorder,
-                    turn_id,
-                    content,
-                    name,
-                    resources,
-                    clock.as_ref(),
-                ))
-                .await;
+            let result = if let Some(checkpoint) = checkpoint {
+                identity
+                    .scope(crate::turn::driver::resume(
+                        &mut recorder,
+                        turn_id,
+                        resources,
+                        checkpoint,
+                    ))
+                    .await
+            } else {
+                identity
+                    .scope(engine.forward(
+                        &mut recorder,
+                        turn_id,
+                        content,
+                        name,
+                        resources,
+                        clock.as_ref(),
+                    ))
+                    .await
+            };
             if let Err(error) = &result {
                 let message = error.to_string();
                 if let Err(record_error) = recorder

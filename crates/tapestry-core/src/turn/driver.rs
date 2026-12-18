@@ -122,6 +122,108 @@ async fn drive(
     agent.forward_with_hooks(&mut ctx).await
 }
 
+/// A conservative restart boundary: all actions from the last model response
+/// must have durable results. Never execute previously recorded tool calls.
+pub(crate) struct Checkpoint {
+    pub submission_id: tapestry_protocol::SubmissionId,
+    iteration: u32,
+    usage: tapestry_protocol::TokenUsage,
+}
+
+impl Checkpoint {
+    pub(crate) fn from_events(
+        events: &[tapestry_protocol::Event],
+        turn: TurnId,
+    ) -> Result<Self, CoreError> {
+        use std::collections::HashSet;
+        let unsafe_checkpoint = || {
+            CoreError::InvalidInput(
+            "task interrupted outside a verified checkpoint; reconcile prior actions before retrying".into()
+        )
+        };
+        let events: Vec<_> = events.iter().filter(|e| e.turn_id == Some(turn)).collect();
+        let user = events
+            .iter()
+            .find(|e| matches!(e.msg, EventMsg::UserMessage(_)))
+            .ok_or_else(unsafe_checkpoint)?;
+        let last_assistant = events
+            .iter()
+            .rposition(|e| matches!(e.msg, EventMsg::AssistantMessage(_)))
+            .ok_or_else(unsafe_checkpoint)?;
+        let EventMsg::AssistantMessage(message) = &events[last_assistant].msg else {
+            unreachable!()
+        };
+        let expected: HashSet<_> = message.tool_calls.iter().map(|c| &c.id).collect();
+        if expected.is_empty() || expected.len() != message.tool_calls.len() {
+            return Err(unsafe_checkpoint());
+        }
+        let mut begun = HashSet::new();
+        let mut ended = HashSet::new();
+        let mut iteration = None;
+        let mut usage = tapestry_protocol::TokenUsage::default();
+        for (idx, e) in events.iter().enumerate() {
+            if matches!(
+                e.msg,
+                EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_) | EventMsg::Error(_)
+            ) {
+                return Err(unsafe_checkpoint());
+            }
+            match &e.msg {
+                EventMsg::ModelRequestCompleted(m) => {
+                    if idx > last_assistant {
+                        if expected != ended || iteration.is_some() {
+                            return Err(unsafe_checkpoint());
+                        }
+                        iteration = m.iteration.checked_add(1);
+                    }
+                    usage += m.usage;
+                }
+                EventMsg::ToolCallBegin(t) if idx > last_assistant => {
+                    if !expected.contains(&t.tool_call_id) || !begun.insert(&t.tool_call_id) {
+                        return Err(unsafe_checkpoint());
+                    }
+                }
+                EventMsg::ToolCallEnd(t) if idx > last_assistant => {
+                    if !begun.contains(&t.result.call_id) || !ended.insert(&t.result.call_id) {
+                        return Err(unsafe_checkpoint());
+                    }
+                }
+                EventMsg::ModelRequestStarted(_) if idx > last_assistant && iteration.is_some() => {
+                }
+                EventMsg::SystemReminder(_) if idx > last_assistant && iteration.is_some() => {}
+                _ if idx > last_assistant => return Err(unsafe_checkpoint()),
+                _ => {}
+            }
+        }
+        if ended != expected {
+            return Err(unsafe_checkpoint());
+        }
+        Ok(Self {
+            submission_id: user.id,
+            iteration: iteration.ok_or_else(unsafe_checkpoint)?,
+            usage,
+        })
+    }
+}
+
+pub(crate) async fn resume(
+    recorder: &mut Recorder,
+    turn_id: TurnId,
+    resources: TurnResources,
+    checkpoint: Checkpoint,
+) -> Result<(), CoreError> {
+    let mut agent = (resources.factory)(
+        resources.model,
+        resources.tools,
+        resources.middlewares,
+        resources.skills,
+        &resources.config,
+    );
+    let mut ctx = TurnContext::new(recorder, &resources.config, turn_id);
+    ctx.restore_iteration(checkpoint.iteration, checkpoint.usage);
+    agent.forward_with_hooks(&mut ctx).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
