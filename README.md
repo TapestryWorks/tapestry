@@ -6,6 +6,11 @@ A composable Rust framework for building cross-platform AI agents and applicatio
 
 This repository contains the first-version agent kernel inspired by [OpenAI Codex](https://github.com/openai/codex) (`codex-core` / `codex-protocol`). See [`docs/architecture.md`](docs/architecture.md) for the Codex ↔ Tapestry module mapping.
 
+## Usage documentation
+
+Start with the [usage guides and runnable examples](docs/README.md) for the
+Rust SDK, CLI, sandbox, tracing, and the HTTP/A2A server.
+
 ## Crates
 
 | Crate | Description |
@@ -144,7 +149,8 @@ allow_tools: [read_file]
 ```
 
 `allow_tools` is an optional list of tool names in the selected agent template.
-Omitting it enables the three built-in tools (`read_file`, `write_file`, `shell`);
+Omitting it enables the available built-in tools (`read_file`, `write_file`,
+and `shell`; `edit_file` is available only with the sandbox backend);
 `load_skill` is a framework tool and is always reachable when the agent has
 configured skills, regardless of `allow_tools`. An explicit empty list
 (`allow_tools: []`) disables all non-framework tools. A nonempty list enables
@@ -153,7 +159,7 @@ values fail configuration loading. Excluded tools are not advertised to the
 model or registered for execution, even if the model requests them.
 
 Internally the CLI maps each agent template to an `AgentProfile` (`allow_tools`
-becomes the profile's `tools` subset) and runs it through an `AgentEngine`; see
+becomes the profile's tool filter) and runs it through an `AgentEngine`; see
 [Build an agent with `AgentEngine`](#build-an-agent-with-agentengine) and
 [`docs/architecture.md`](docs/architecture.md#agent-engine) for the full
 resource-pool, priority, and tool-filtering model this builds on.
@@ -202,11 +208,10 @@ from this history budget.
   whole turns. If summarization fails, it keeps the newest whole turns that fit
   and uses any remaining room to retain the previous summary.
 
-Compression is opt-in. For library callers, configure
-`SessionSettings::memory_compression` in `Command::UpdateSettings` and submit
-each `StartTurn` to the same `SessionHandle`. Compaction checkpoints are
-persisted in the event log, so `SessionBuilder::resume` restores the last model
-window. Submit settings again after resuming to apply the policy to new turns.
+Compression is opt-in. For library callers, set
+`TurnRequest::settings.memory_compression` and reuse the same session ID and
+event store across turns. Compaction checkpoints are persisted in the event
+log; using the same session and store preserves the saved model window.
 
 ### Automatically extract personal memory
 
@@ -221,7 +226,7 @@ preference. A later correction updates the same memory key. The next reply can
 use the updated memory, including after history compaction.
 
 Enable it in the Rust API with `SessionSettings { personal_memory: Some(true),
-..Default::default() }` in `Command::UpdateSettings`. The feature is off by
+..Default::default() }` as `TurnRequest::settings`. The feature is off by
 default. Each eligible turn makes one extra request to the configured,
 tool-capable model. New memory values are verbatim excerpts from the user
 message. The default formatter includes up to 4 KiB of personal-memory text
@@ -256,8 +261,8 @@ Check edge cases and report each issue with its file and line.
 
 The model sees the skill's name and description in the system prompt when
 `load_skill` is available. Calling `load_skill` by name returns the Markdown
-instructions and the skill directory for resolving references. With an explicit
-`allow_tools` list, include `load_skill` to enable configured skills. Skill
+instructions and the skill directory for resolving references. The CLI exposes
+configured skills independently of the ordinary tool allowlist. Skill
 files are read at registration, and changes take effect on the next run.
 Each `SKILL.md` may be up to 1 MiB.
 Any further file reads or script execution use the tools enabled for the agent.
@@ -294,7 +299,6 @@ config-priority, tool-filtering and profile model.
 ```rust
 use std::sync::Arc;
 use tapestry_core::{AgentEngine, AgentProfile, EchoTool, EngineConfig, MockLlm};
-use tapestry_protocol::SessionSettings;
 
 async fn build_engine() -> Arc<AgentEngine> {
     AgentEngine::builder(Arc::new(MockLlm))
@@ -312,35 +316,22 @@ async fn build_engine() -> Arc<AgentEngine> {
         .expect("build agent engine")
 }
 
-async fn spawn_default_session(engine: &Arc<AgentEngine>) {
-    // `None` uses the engine's whole tool/skill pool and global defaults.
-    let (_session, _handle) = engine
-        .session_builder(None)
-        .expect("session builder")
-        .spawn();
-}
 ```
 
-Named profiles (`EngineConfig.agents`) narrow the shared pool and override
-settings per agent; select one with `engine.session_builder(Some("name"))`,
-which fails immediately if that profile doesn't exist. Run
-`cargo run -p tapestry-core --example minimal_turn` for a complete,
-runnable version of this example, including configuring the session and
-reading its event log.
-
-`AgentEngine` is the only turn driver. `TapestrySession::spawn(model, tools)`/
-`TapestrySession::builder` remain as shortcuts for a minimal engine over that
-model and `Tools` (default config, `"react"`, no skills, middleware or
-MCP). Skills, history recall (`with_history_recall`), tracing
-(`trace_reporter`), middleware (`middleware(s)`) and custom agent
-implementations (`agent_kind`) are configured on `AgentEngineBuilder`.
+Choose a named profile with `TurnRequest::profile` and submit it with
+`AgentEngine::start_turn`. Run
+`cargo run -p tapestry-core --example minimal_turn` for a complete example
+that builds the engine, starts a turn, and reads its event log.
+Skills, history recall (`with_history_recall`), tracing (`trace_reporter`),
+middleware, and custom agent implementations (`agent_kind`) are configured
+on `AgentEngineBuilder`.
 
 ### Register MCP tools
 
 Register each MCP server either with an `AgentEngineBuilder` (recommended,
 connected during `AgentEngineBuilder::build`) or directly on a `Tools`
-with `connect_mcp` for the `TapestrySession::builder(model, tools)` shortcut. Use a
-distinct name for each server.
+with `connect_mcp` before passing the registry to `AgentEngineBuilder::tool_registry`.
+Use a distinct name for each server.
 
 ```rust
 use std::sync::Arc;
@@ -388,9 +379,9 @@ or non-text results are serialized as JSON in that same field.
 
 
 Core probes with `server/discover` and falls back to `initialize` for older
-servers. Set `McpServerConfig::lifecycle` to select either handshake explicitly.
+servers. Use `RmcpServer::with_lifecycle` to select either handshake explicitly.
 The default deadline is 30 seconds for initialization and discovery together
-and 30 seconds per tool call. Set `McpServerConfig::timeout` to change both.
+and 30 seconds per tool call. Use `RmcpServer::with_timeout` to change both.
 Tool discovery occurs during registration, and the tools share the connection
 until their last handle is dropped. Configure MCP servers through this Core API.
 Bearer authentication requires HTTPS. For legacy Streamable HTTP servers, Core
@@ -476,56 +467,6 @@ Run the multi-provider example (skips providers whose env vars are missing):
 cargo run -p tapestry-core --example genai_multi_provider
 ```
 
-Minimal programmatic usage with the lower-level, fixed-configuration
-`TapestrySession::spawn` path (see
-[Build an agent with `AgentEngine`](#build-an-agent-with-agentengine) above
-for the recommended, resource-pool path):
-
-```rust
-use std::sync::Arc;
-use tapestry_core::{EchoTool, MockLlm, TapestrySession, Tools};
-use tapestry_protocol::{Command, EventMsg, SessionSettings};
-
-#[tokio::main]
-async fn main() {
-    let mut tools = Tools::new();
-    tools.register(Arc::new(EchoTool));
-
-    let (_session, handle) = TapestrySession::spawn(
-        Arc::new(MockLlm),
-        Arc::new(tools),
-    );
-
-    let config_id = handle
-        .submit(Command::UpdateSettings {
-            settings: SessionSettings {
-                model: Some("mock-model".into()),
-                ..Default::default()
-            },
-        })
-        .await
-        .unwrap();
-    // Read the session's event log from the beginning.
-    let mut events = handle.subscribe(0).await.unwrap();
-    events.collect_events_for(config_id).await.unwrap();
-
-    let turn_id = handle
-        .submit(Command::StartTurn {
-            content: "hello".into(),
-            name: None,
-            turn_id: None,
-        })
-        .await
-        .unwrap();
-
-    for event in events.collect_events_for(turn_id).await.unwrap() {
-        if let EventMsg::AssistantMessage(msg) = event.msg {
-            println!("{}", msg.content.unwrap_or_default());
-        }
-    }
-}
-```
-
 ### Protocol adapters
 
 The adapter crates consume ordered events from `EventSubscription` and convert each
@@ -534,30 +475,8 @@ ends so an adapter can close incomplete messages or tasks. `EventFilter` lets
 consumers opt into categories emitted as AG-UI `CUSTOM`; the A2A adapter ignores
 events without a task-level mapping.
 
-```rust
-use std::error::Error;
-
-use tapestry_adapter_agui::AguiAdapter;
-use tapestry_core::SessionHandle;
-use tapestry_protocol::{EventAdapter, EventFilter, SubmissionId};
-
-async fn consume(
-    session_handle: &SessionHandle,
-    turn_id: SubmissionId,
-) -> Result<(), Box<dyn Error>> {
-    let mut adapter = AguiAdapter::new(EventFilter::none());
-    let mut events = session_handle.subscribe(0).await?;
-    for event in events.collect_events_for(turn_id).await? {
-        for output in adapter.adapt(&event) {
-            println!("{}", serde_json::to_string(&output)?);
-        }
-    }
-    for output in adapter.finish() {
-        println!("{}", serde_json::to_string(&output)?);
-    }
-    Ok(())
-}
-```
+Run `cargo run -p tapestry-adapter-agui --example mock_turn_jsonl` for a
+complete AG-UI event consumer, including streaming text and the final run event.
 
 When adding an `EventMsg` variant, assign its `EventCategory` and update each
 protocol adapter's mapping and tests.
@@ -699,8 +618,7 @@ for loopback endpoints and unauthenticated MLflow.
 
 Library users can build destinations with `TraceDestination::langfuse` and
 `TraceDestination::mlflow`, create a `TraceReporter`, and install it with
-`SessionBuilder::trace_reporter` (legacy path) or `AgentEngineBuilder::trace_reporter`
-(recommended, for sessions created through an `AgentEngine`). Exports run in the
+`AgentEngineBuilder::trace_reporter`. Exports run in the
 background with an independent concurrency limit per destination. Request
 failures and capacity drops emit `tracing` warnings while the agent continues.
 The CLI waits for pending exports on exit. Library users can call
