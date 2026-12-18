@@ -311,6 +311,7 @@ impl tapestry_core::EventStore for WitnessedStore {
             WitnessedSubscription {
                 inner: self.inner.subscribe(s, cursor).await?,
                 db: self.db.clone(),
+                pending: None,
             },
         ))
     }
@@ -319,23 +320,31 @@ impl tapestry_core::EventStore for WitnessedStore {
 struct WitnessedSubscription {
     inner: tapestry_core::EventSubscription,
     db: std::sync::Arc<TaskDb>,
+    pending: Option<tapestry_protocol::Event>,
 }
 
 #[async_trait::async_trait]
 impl tapestry_core::SubscriptionSource for WitnessedSubscription {
     async fn next(&mut self) -> Option<Result<tapestry_protocol::Event, tapestry_core::CoreError>> {
-        let event = match self.inner.next().await? {
-            Ok(event) => event,
-            Err(error) => return Some(Err(error)),
-        };
-        // The underlying subscription can see the core append before the
-        // cross-store witness. Never publish that frame until witnessed.
+        if self.pending.is_none() {
+            match self.inner.next().await? {
+                Ok(event) => self.pending = Some(event),
+                Err(error) => return Some(Err(error)),
+            }
+        }
+
+        // The underlying subscription has advanced its cursor. Keep the frame
+        // on self while waiting so a competing completion signal can drop this
+        // future without skipping the frame during the subsequent drain.
+        let event = self.pending.as_ref().expect("pending event");
+        let (session, position) = (event.session_id, event.log_position);
         loop {
-            match self.db.head(event.session_id) {
-                Ok((position, _)) if position >= event.log_position => return Some(Ok(event)),
+            match self.db.head(session) {
+                Ok((head, _)) if head >= position => return self.pending.take().map(Ok),
                 Ok(_) => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
                 Err(error) => {
-                    return Some(Err(tapestry_core::CoreError::EventStore(error.to_string())))
+                    // Do not clear the pending frame and advance past a failed witness.
+                    return Some(Err(tapestry_core::CoreError::EventStore(error.to_string())));
                 }
             }
         }
@@ -345,6 +354,67 @@ impl tapestry_core::SubscriptionSource for WitnessedSubscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn completion_cannot_discard_terminal_frame_waiting_for_its_witness() {
+        use tapestry_core::{EventStore, InMemoryEventStore, NewEvent, SubscriptionSource};
+        use tapestry_protocol::{EventMsg, SubmissionId, TurnCompleteEvent};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = TaskDb::open(
+            &dir.path().join("tasks"),
+            &dir.path().join("events"),
+            "generation",
+            "agent",
+        )
+        .unwrap();
+        let inner = InMemoryEventStore::default();
+        let session = SessionId::new();
+        let event = inner
+            .append(
+                session,
+                NewEvent {
+                    id: SubmissionId::new(),
+                    turn_id: Some(TurnId::new()),
+                    timestamp_ms: 0,
+                    msg: EventMsg::TurnComplete(TurnCompleteEvent {
+                        last_agent_message: Some("done".into()),
+                        finish_reason: Default::default(),
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        let mut reader = WitnessedSubscription {
+            inner: inner.subscribe(session, 0).await.unwrap(),
+            db: std::sync::Arc::new(db),
+            pending: None,
+        };
+
+        // next() is polled first: the in-memory source returns the terminal
+        // frame synchronously, but the missing witness keeps next() pending.
+        // Completion wins that same poll and drops the read, like Turn::events.
+        tokio::select! {
+            biased;
+            result = reader.next() => panic!("published an unwitnessed event: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        reader.db.witness_append(&event).unwrap();
+        {
+            let read = reader.next();
+            tokio::pin!(read);
+            match futures_util::poll!(&mut read) {
+                std::task::Poll::Ready(Some(Ok(retained))) => assert_eq!(retained, event),
+                other => panic!("terminal drain lost the frame: {other:?}"),
+            }
+        }
+        let read = reader.next();
+        tokio::pin!(read);
+        assert!(
+            futures_util::poll!(&mut read).is_pending(),
+            "duplicate frame"
+        );
+    }
 
     #[test]
     fn task_database_exclusive_owner_and_identity() {
