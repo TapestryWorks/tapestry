@@ -1,7 +1,7 @@
 //! Per-turn execution state, policy steps, resources, and lifecycle driver.
 
 mod context;
-mod driver;
+pub(crate) mod driver;
 mod output;
 mod resources;
 mod step;

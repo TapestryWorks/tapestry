@@ -15,7 +15,7 @@ Tapestry is a composable Rust framework for building cross-platform AI agents. T
 | `tapestry-adapter-a2a` | — | Maps Tapestry events to the A2A 1.0 streaming response schema |
 | `tapestry-adapter-cli` | — | Filters and renders Tapestry events as human-readable command-line text (tool calls, tool results and assistant messages only) |
 | `tapestry-cli` | `codex-cli` | Loads model settings and an optional agent from YAML (default system prompt `You are a helpful assistant.`), submits turns from a prompt or interactive stdin, and prints tool calls, tool results and assistant messages as text lines (via `tapestry-adapter-cli`) |
-| `tapestry-server` | — | Axum HTTP entry point for native event streams and A2A 1.0 text-message routes. Starts one Core session per message and keeps an in-memory snapshot for A2A task operations. |
+| `tapestry-server` | — | Axum HTTP entry point for native event streams and A2A 1.0 text-message routes. Starts one Core session per message and projects A2A tasks from turn events; the durable router stores admission and the task projection in SQLite. |
 
 Future crates (not in scope for ALGO-14):
 
@@ -594,8 +594,13 @@ The turn's terminal event and `EngineExecution::wait()` have different
 meanings. The terminal event signals protocol completion; `wait()` resolves
 only after the worker exits and all lease-owning writes finish. A caller may
 cancel explicitly; dropping its event observer alone does not cancel engine
-work. Native server requests remain durable across SSE disconnects, while A2A
-tasks retain cancellation-on-drop behavior.
+work. Native server requests remain durable across SSE disconnects. Durable
+A2A routes also detach request lifetimes from execution; legacy embedded A2A
+routes still cancel on drop. SQLite A2A admission precedes dispatch. Recovery
+rebuilds the task projection from the namespaced core event log. The stock
+ReAct scheduler re-enters the next model step only at a verified complete
+tool batch with a committed model-iteration completion; an interrupted or
+missing tool result requires reconciliation, never replay of a side effect.
 
 ## v1 protocol surface
 

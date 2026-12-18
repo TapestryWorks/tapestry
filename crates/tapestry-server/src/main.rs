@@ -6,7 +6,7 @@ use tapestry_core::{
     AgentEngine, AgentProfile, EngineConfig, GenaiProviderConfig, Llm, MockLlm, OpenAiChatModel,
 };
 use tapestry_protocol::SessionSettings;
-use tapestry_server::{router_with_agent_store, Protocol, ServerConfig};
+use tapestry_server::{durable_router, Protocol, ServerConfig};
 use tokio::net::TcpListener;
 use url::Url;
 
@@ -28,6 +28,10 @@ struct Args {
     /// SQLite event log for native agent sessions.
     #[arg(long, default_value = "tapestry-events.sqlite3")]
     event_db: std::path::PathBuf,
+
+    /// SQLite A2A task database (defaults to EVENT_DB.a2a).
+    #[arg(long)]
+    a2a_task_db: Option<std::path::PathBuf>,
 
     /// Enable one or more protocols (comma-separated or repeatable).
     #[arg(long, value_enum, value_delimiter = ',', default_value = "msg")]
@@ -61,10 +65,8 @@ async fn main() -> Result<()> {
         .init();
 
     ensure!(
-        !args.protocol.contains(&Protocol::Msg)
-            || args.bind.ip().is_loopback()
-            || args.allow_unauthenticated_remote,
-        "native sessions require a trusted local bind or --allow-unauthenticated-remote"
+        args.bind.ip().is_loopback() || args.allow_unauthenticated_remote,
+        "task/session APIs require a trusted local bind or --allow-unauthenticated-remote"
     );
     ensure!(
         !args.agent_id.trim().is_empty(),
@@ -121,13 +123,19 @@ async fn main() -> Result<()> {
     tracing::info!(%address, protocols = ?config.protocols, "Tapestry server listening");
     axum::serve(
         listener,
-        router_with_agent_store(
+        durable_router(
             config,
             engine,
-            Arc::new(tapestry_core::SqliteEventStore::open(args.event_db).await?),
+            &args.event_db,
+            args.a2a_task_db.unwrap_or_else(|| {
+                let mut path = args.event_db.clone().into_os_string();
+                path.push(".a2a");
+                path.into()
+            }),
             args.agent_id,
             false,
-        ),
+        )
+        .await?,
     )
     .with_graceful_shutdown(async {
         if let Err(error) = tokio::signal::ctrl_c().await {

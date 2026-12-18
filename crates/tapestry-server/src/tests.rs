@@ -861,3 +861,270 @@ async fn native_principals_and_agent_namespaces_are_isolated_across_reopen() {
         [1, 2, 1, 1]
     );
 }
+
+struct RestartModel {
+    phase: u8,
+    boundary: Arc<Notify>,
+}
+
+#[async_trait::async_trait]
+impl Llm for RestartModel {
+    async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, CoreError> {
+        use tapestry_protocol::{ToolCall, ToolCallId};
+        let prior_result = request.events.iter().any(
+            |e| matches!(&e.msg, EventMsg::ToolCallEnd(t) if t.result.output == "effect recorded"),
+        );
+        if self.phase == 0 && prior_result {
+            self.boundary.notify_one();
+            return std::future::pending().await;
+        }
+        if self.phase == 1 {
+            assert!(prior_result, "resume must include previous tool evidence");
+            return Ok(ModelResponse {
+                content: Some("checkpoint resumed".into()),
+                tool_calls: Vec::new(),
+                usage: Default::default(),
+            });
+        }
+        Ok(ModelResponse {
+            content: Some("starting work".into()),
+            tool_calls: vec![ToolCall::new(
+                ToolCallId::generate(),
+                "effect",
+                json!({"description":"record effect"}),
+            )],
+            usage: Default::default(),
+        })
+    }
+}
+
+struct RestartTool {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    block: bool,
+    boundary: Arc<Notify>,
+}
+
+#[async_trait::async_trait]
+impl tapestry_core::Tool for RestartTool {
+    fn name(&self) -> &str {
+        "effect"
+    }
+    fn spec(&self) -> tapestry_protocol::ToolSpec {
+        tapestry_protocol::ToolSpec {
+            name: "effect".into(),
+            description: "record a mock side effect".into(),
+            parameters: json!({"type":"object","properties":{}}),
+        }
+    }
+    async fn execute(&self, call: &tapestry_protocol::ToolCall) -> tapestry_protocol::ToolResult {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.block {
+            self.boundary.notify_one();
+            return std::future::pending().await;
+        }
+        tapestry_protocol::ToolResult::completed(call, "effect recorded")
+    }
+}
+
+#[test]
+fn durable_a2a_restart_preserves_id_and_never_repeats_tools() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for (interrupted_tool, truncated, cancel, busy) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (false, true, false, false),
+        (true, false, true, false),
+        (false, false, false, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let open = |phase| {
+            let dir = dir.path().to_owned();
+            let calls = calls.clone();
+            async move {
+                let boundary = Arc::new(Notify::new());
+                let engine = AgentEngine::builder(Arc::new(RestartModel {
+                    phase,
+                    boundary: boundary.clone(),
+                }))
+                .tool(Arc::new(RestartTool {
+                    calls,
+                    block: interrupted_tool,
+                    boundary: boundary.clone(),
+                }))
+                .build()
+                .await
+                .unwrap();
+                let app = durable_router(
+                    ServerConfig {
+                        protocols: vec![Protocol::A2a],
+                        settings: SessionSettings {
+                            include_time_context: Some(false),
+                            ..Default::default()
+                        },
+                        base_url: Url::parse("https://agent.example.test/").unwrap(),
+                    },
+                    engine,
+                    dir.join("events.db"),
+                    dir.join("tasks.db"),
+                    "test-agent",
+                    true,
+                )
+                .await
+                .unwrap();
+                (app, boundary)
+            }
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (id, session) = runtime.block_on(async {
+            let (app, boundary) = open(0).await;
+            let mut payload = a2a_message();
+            payload["configuration"] = json!({"returnImmediately":true});
+            let response = app
+                .clone()
+                .oneshot(owned(post_a2a("/message:send", payload, "1.0"), "alice"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let initial = json_response(response).await;
+            let id = initial["task"]["id"].as_str().unwrap().to_owned();
+            let session = initial["task"]["contextId"]
+                .as_str()
+                .unwrap()
+                .parse::<SessionId>()
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(3), boundary.notified())
+                .await
+                .unwrap();
+            let snapshot_path = format!("/tasks/{id}");
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let snapshot = json_response(
+                        app.clone()
+                            .oneshot(owned(task_request("GET", &snapshot_path), "alice"))
+                            .await
+                            .unwrap(),
+                    )
+                    .await;
+                    if snapshot.to_string().contains("starting work") {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("pre-restart artifact must be committed");
+            if cancel {
+                let path = format!("/tasks/{id}:cancel");
+                let response = app
+                    .oneshot(owned(task_request("POST", &path), "alice"))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let event_path = dir.path().join("events.db").canonicalize().unwrap();
+                let task_path = dir.path().join("tasks.db");
+                let identity = tapestry_core::SqliteEventStore::open(&event_path)
+                    .await
+                    .unwrap()
+                    .database_identity()
+                    .await
+                    .unwrap();
+                // Reclaim the database without stopping this runtime: the
+                // canceled projection reader cannot hold an orphaned DB lease.
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    loop {
+                        if crate::task_db::TaskDb::open(
+                            &task_path,
+                            &event_path,
+                            &identity,
+                            "test-agent",
+                        )
+                        .is_ok()
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("canceled projection must exit");
+            }
+            (id, session)
+        });
+        // Discard the entire runtime, simulating abrupt worker termination
+        // without going through the A2A cancellation path.
+        drop(runtime);
+        if truncated {
+            let raw = rusqlite::Connection::open(dir.path().join("events.db")).unwrap();
+            raw.execute("DELETE FROM tapestry_events WHERE log_position=(SELECT max(log_position) FROM tapestry_events)",[]).unwrap();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let _lease = if busy {
+                let events = tapestry_core::SqliteEventStore::open(dir.path().join("events.db"))
+                    .await
+                    .unwrap();
+                let namespaced = tapestry_core::NamespacedEventStore::new(
+                    Arc::new(events),
+                    &serde_json::to_string(&("a2a", "test-agent")).unwrap(),
+                );
+                Some(namespaced.acquire_session(session).await.unwrap())
+            } else {
+                None
+            };
+            let (app, _) = open(1).await;
+            let path = format!("/tasks/{id}");
+            let wrong = app
+                .clone()
+                .oneshot(owned(task_request("GET", &path), "bob"))
+                .await
+                .unwrap();
+            assert_eq!(wrong.status(), StatusCode::NOT_FOUND);
+            if busy {
+                let snapshot = json_response(
+                    app.oneshot(owned(task_request("GET", &path), "alice"))
+                        .await
+                        .unwrap(),
+                )
+                .await;
+                assert_eq!(snapshot["status"]["state"], "TASK_STATE_WORKING");
+                assert!(snapshot.to_string().contains("starting work"));
+                return;
+            }
+            let task = tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    let value = json_response(
+                        app.clone()
+                            .oneshot(owned(task_request("GET", &path), "alice"))
+                            .await
+                            .unwrap(),
+                    )
+                    .await;
+                    if value["status"]["state"] != "TASK_STATE_WORKING" {
+                        break value;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(task["id"], id);
+            if cancel {
+                assert_eq!(task["status"]["state"], "TASK_STATE_CANCELED");
+            } else if truncated {
+                assert_eq!(task["status"]["state"], "TASK_STATE_FAILED");
+                assert!(task
+                    .to_string()
+                    .contains("event store checkpoint missing or inconsistent"));
+            } else if interrupted_tool {
+                assert_eq!(task["status"]["state"], "TASK_STATE_FAILED");
+                assert!(task.to_string().contains("reconcile prior side effects"));
+            } else {
+                assert_eq!(task["status"]["state"], "TASK_STATE_COMPLETED", "{task}");
+                assert!(task.to_string().contains("checkpoint resumed"));
+            }
+            assert!(task.to_string().contains("starting work"));
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}

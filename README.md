@@ -91,19 +91,35 @@ curl -N http://127.0.0.1:8000/message:stream \
 ```
 
 Each message starts an independent text turn in a new context. Use
-`A2A-Version: 1.0` or the `A2A-Version=1.0` query parameter. Closing a native or
-A2A message stream cancels its turn. Use `returnImmediately` for an A2A task that
-can continue in the background, then poll or subscribe using its ID.
-Disconnecting from a task subscription ends only that subscription.
+`A2A-Version: 1.0` or the `A2A-Version=1.0` query parameter.
+With the standalone server or `tapestry_server::durable_router`, A2A execution
+is independent of the client connection. Use `returnImmediately` to obtain the
+task ID before the response is ready, then poll or subscribe with that ID.
 
-The server tracks up to 256 A2A tasks in memory and evicts the oldest terminal
-task when space is needed. Task state resets on restart. The standalone binary
-binds to loopback by default and starts with an empty tool registry. Anonymous
-callers can use task IDs to access their tasks and receive an empty task list.
-For shared deployments, mount `tapestry_server::router` behind trusted Axum
-authentication middleware that inserts an `A2aTaskPrincipal` request extension
-for each verified caller. Task access and listing are scoped to that principal.
-The router accepts a custom `ModelClient` and `Tools` when embedded.
+The durable runtime stores admission, ownership, task state and the A2A
+artifact projection in `--a2a-task-db` (default: `EVENT_DB.a2a`), and turn
+events in `--event-db`. Keep both SQLite databases and the same agent ID and
+agent configuration across restarts. One running process may own a task DB.
+The task DB requires SQLite DELETE journal mode and is bound to the agent
+and the event DB generation; it fails closed if the event file is replaced.
+Back up both databases together while stopped. It retains terminal tasks;
+allow for database growth. The 256-task limit
+applies to concurrently active tasks in durable mode.
+
+The default ReAct policy can resume after a fully recorded tool batch and
+model-iteration completion. Recovery replays the original events as context,
+not as actions. If a tool may have run without a durable result, or another
+safe boundary cannot be identified, the task is marked failed with a message
+to reconcile prior effects before retrying. This is not an exactly-once
+delivery protocol for arbitrary external tools. Repeating an A2A submit is
+not a retry of the original task; retain and query its ID rather than reposting.
+
+The binary binds to loopback by default and starts with an empty tool registry.
+Anonymous callers can retrieve tasks by ID but cannot list them. For a shared
+deployment, enable `require_principal` on `durable_router` and use trusted Axum
+authentication middleware that inserts `A2aTaskPrincipal` for each verified
+caller. The older embedded router constructors keep the in-memory behavior
+and A2A stream cancellation on disconnect.
 
 ### Run an agent from the command line
 

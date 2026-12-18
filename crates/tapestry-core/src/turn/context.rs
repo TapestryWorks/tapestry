@@ -48,6 +48,13 @@ impl<'a> TurnContext<'a> {
         }
     }
 
+    pub(crate) fn restore_iteration(&mut self, iteration: u32, usage: TokenUsage) {
+        self.iteration = iteration;
+        self.model_calls = u64::from(iteration);
+        self.usage = usage;
+        self.initial_step = self.default_initial_step();
+    }
+
     /// Capture routing identity for downstream requests or spawned work.
     pub fn identity(&self) -> crate::TurnIdentity {
         crate::TurnIdentity {

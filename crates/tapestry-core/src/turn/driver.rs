@@ -122,6 +122,148 @@ async fn drive(
     agent.forward_with_hooks(&mut ctx).await
 }
 
+/// A conservative restart boundary: all actions from the last model response
+/// must have durable results. Never execute previously recorded tool calls.
+pub(crate) struct Checkpoint {
+    pub submission_id: tapestry_protocol::SubmissionId,
+    iteration: u32,
+    usage: tapestry_protocol::TokenUsage,
+}
+
+impl Checkpoint {
+    pub(crate) fn from_events(
+        events: &[tapestry_protocol::Event],
+        turn: TurnId,
+    ) -> Result<Self, CoreError> {
+        use std::collections::HashSet;
+        let unsafe_checkpoint = || {
+            CoreError::InvalidInput(
+            "task interrupted outside a verified checkpoint; reconcile prior actions before retrying".into()
+        )
+        };
+        let events: Vec<_> = events.iter().filter(|e| e.turn_id == Some(turn)).collect();
+        let user = events
+            .iter()
+            .find(|e| matches!(e.msg, EventMsg::UserMessage(_)))
+            .ok_or_else(unsafe_checkpoint)?;
+        let mut iteration = 0u32;
+        let mut usage = tapestry_protocol::TokenUsage::default();
+        let mut started = None;
+        let mut saw_turn_start = false;
+        let mut saw_user = false;
+        let mut message_id = None;
+        let mut finalized = false;
+        let mut calls: &[tapestry_protocol::ToolCall] = &[];
+        let mut next_call = 0usize;
+        let mut tool_running = false;
+        let mut completed_batch = false;
+        let mut seen = HashSet::new();
+        let mut used_call_ids = HashSet::new();
+        for e in &events {
+            if e.id != user.id || e.session_id != user.session_id {
+                return Err(unsafe_checkpoint());
+            }
+            match &e.msg {
+                EventMsg::ModelRequestStarted(m)
+                    if saw_user
+                        && m.iteration == iteration
+                        && !finalized
+                        && message_id.is_none()
+                        && started.is_none_or(|allowed| allowed == m.allow_tools) =>
+                {
+                    started = Some(m.allow_tools)
+                }
+                EventMsg::AssistantMessageStart(m)
+                    if started.is_some()
+                        && !finalized
+                        && message_id.is_none()
+                        && seen.insert(m.message_id) =>
+                {
+                    message_id = Some(m.message_id)
+                }
+                EventMsg::AssistantMessageDelta(m)
+                    if !finalized && message_id == Some(m.message_id) => {}
+                EventMsg::AssistantMessage(m) if !finalized && message_id == Some(m.message_id) => {
+                    if !m.tool_calls.is_empty() && started != Some(true) {
+                        return Err(unsafe_checkpoint());
+                    }
+                    if !m.tool_calls.iter().all(|c| used_call_ids.insert(&c.id)) {
+                        return Err(unsafe_checkpoint());
+                    }
+                    calls = &m.tool_calls;
+                    finalized = true;
+                }
+                EventMsg::ToolCallBegin(t) if finalized && !tool_running => {
+                    let c = calls.get(next_call).ok_or_else(unsafe_checkpoint)?;
+                    if c.id != t.tool_call_id || c.name != t.tool_name || c.arguments != t.arguments
+                    {
+                        return Err(unsafe_checkpoint());
+                    }
+                    tool_running = true;
+                }
+                EventMsg::ToolCallEnd(t) if tool_running => {
+                    let c = calls.get(next_call).ok_or_else(unsafe_checkpoint)?;
+                    if c.id != t.result.call_id || c.name != t.result.tool_name {
+                        return Err(unsafe_checkpoint());
+                    }
+                    next_call += 1;
+                    tool_running = false;
+                }
+                EventMsg::ModelRequestCompleted(m)
+                    if started.is_some()
+                        && m.iteration == iteration
+                        && !tool_running
+                        && calls.len() == next_call
+                        && (message_id.is_none() || finalized) =>
+                {
+                    completed_batch = !calls.is_empty();
+                    iteration = iteration.checked_add(1).ok_or_else(unsafe_checkpoint)?;
+                    usage += m.usage;
+                    started = None;
+                    message_id = None;
+                    finalized = false;
+                    calls = &[];
+                    next_call = 0;
+                }
+                EventMsg::TurnStarted(_) if !saw_turn_start => saw_turn_start = true,
+                EventMsg::UserMessage(_) if saw_turn_start && !saw_user => saw_user = true,
+                EventMsg::EnvironmentContextUpdated(_) if saw_turn_start => {}
+                EventMsg::SystemReminder(_)
+                | EventMsg::HistoryCompacted(_)
+                | EventMsg::Warning(_)
+                    if saw_user && !tool_running => {}
+                _ => return Err(unsafe_checkpoint()),
+            }
+        }
+        if !completed_batch || message_id.is_some() || finalized || tool_running {
+            return Err(unsafe_checkpoint());
+        }
+        Ok(Self {
+            submission_id: user.id,
+            iteration,
+            usage,
+        })
+    }
+}
+
+pub(crate) async fn resume(
+    recorder: &mut Recorder,
+    turn_id: TurnId,
+    resources: TurnResources,
+    checkpoint: Checkpoint,
+) -> Result<(), CoreError> {
+    let mut agent = (resources.factory)(
+        resources.model,
+        resources.tools,
+        resources.middlewares,
+        resources.skills,
+        &resources.config,
+    );
+    let mut ctx = TurnContext::new(recorder, &resources.config, turn_id);
+    ctx.restore_iteration(checkpoint.iteration, checkpoint.usage);
+    agent.forward_with_hooks(&mut ctx).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -2994,5 +3136,87 @@ mod tests {
         assert!(h.turn("first").await.0.is_ok());
         assert!(h.turn("second").await.0.is_ok());
         assert_eq!(created.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+    use tapestry_protocol::{
+        AssistantMessageEvent, AssistantMessageStartEvent, Event, MessageId,
+        ModelRequestCompletedEvent, ModelRequestStartedEvent, SessionId, SubmissionId, ToolCall,
+        ToolCallBeginEvent, ToolCallEndEvent, ToolCallId, ToolResult,
+    };
+
+    #[test]
+    fn checkpoint_requires_every_tool_begin_and_result_to_match_each_batch() {
+        let turn = TurnId::new();
+        let session = SessionId::new();
+        let submission = SubmissionId::new();
+        let mut events = Vec::new();
+        let mut push = |msg| {
+            events.push(Event {
+                id: submission,
+                log_position: events.len() as u64 + 1,
+                session_id: session,
+                turn_id: Some(turn),
+                timestamp_ms: 0,
+                msg,
+            });
+        };
+        push(EventMsg::TurnStarted(TurnStartedEvent {}));
+        push(EventMsg::UserMessage(UserMessageEvent {
+            name: None,
+            content: "test".into(),
+        }));
+        for iteration in 0..2 {
+            let message_id = MessageId::new();
+            let call = ToolCall::new(
+                ToolCallId::generate(),
+                "tracked",
+                serde_json::json!({"arg":iteration}),
+            );
+            push(EventMsg::ModelRequestStarted(ModelRequestStartedEvent {
+                iteration,
+                allow_tools: true,
+            }));
+            push(EventMsg::AssistantMessageStart(
+                AssistantMessageStartEvent { message_id },
+            ));
+            push(EventMsg::AssistantMessage(AssistantMessageEvent {
+                message_id,
+                content: None,
+                tool_calls: vec![call.clone()],
+            }));
+            push(EventMsg::ToolCallBegin(ToolCallBeginEvent {
+                tool_call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            }));
+            push(EventMsg::ToolCallEnd(ToolCallEndEvent {
+                result: ToolResult::completed(&call, "done"),
+                duration_ms: None,
+            }));
+            push(EventMsg::ModelRequestCompleted(
+                ModelRequestCompletedEvent {
+                    iteration,
+                    usage: Default::default(),
+                },
+            ));
+        }
+        assert_eq!(Checkpoint::from_events(&events, turn).unwrap().iteration, 2);
+        let mut inconsistent = events.clone();
+        let EventMsg::ToolCallBegin(tool) = &mut inconsistent[5].msg else {
+            unreachable!()
+        };
+        tool.arguments = serde_json::json!({"arg":"different"});
+        assert!(Checkpoint::from_events(&inconsistent, turn).is_err());
+        let mut inconsistent = events.clone();
+        let EventMsg::ToolCallEnd(tool) = &mut inconsistent[6].msg else {
+            unreachable!()
+        };
+        tool.result.tool_name = "different".into();
+        assert!(Checkpoint::from_events(&inconsistent, turn).is_err());
+        assert!(Checkpoint::from_events(&events[..events.len() - 2], turn).is_err());
     }
 }

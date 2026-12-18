@@ -9,11 +9,14 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-trait.workspace = true
+sha2.workspace = true
 axum.workspace = true
 clap.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 futures-util.workspace = true
 serde.workspace = true
+rusqlite.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "signal"] }
 tracing.workspace = true
@@ -25,5 +28,4 @@ tapestry-protocol.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-async-trait.workspace = true
 tower = { workspace = true, features = ["util"] }

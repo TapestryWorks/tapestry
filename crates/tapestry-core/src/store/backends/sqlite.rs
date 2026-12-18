@@ -106,6 +106,33 @@ impl SqliteEventStore {
         })
     }
 
+    /// Durable identity used by applications that bind a separate index to this event database.
+    pub async fn database_identity(&self) -> Result<String, CoreError> {
+        self.run(|connection, _| {
+            connection
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS tapestry_store_identity (
+                    id INTEGER PRIMARY KEY CHECK(id=1), identity TEXT NOT NULL
+                )",
+                )
+                .map_err(store_error)?;
+            connection
+                .execute(
+                    "INSERT OR IGNORE INTO tapestry_store_identity VALUES (1,?1)",
+                    [SessionId::new().to_string()],
+                )
+                .map_err(store_error)?;
+            connection
+                .query_row(
+                    "SELECT identity FROM tapestry_store_identity WHERE id=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(store_error)
+        })
+        .await
+    }
+
     async fn run<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut Connection, &watch::Sender<()>) -> Result<T, CoreError>
