@@ -11,9 +11,12 @@ pub(crate) struct Output {
     pub stderr_truncated: bool,
 }
 
-#[cfg(not(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(not(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
 )))]
 impl Sandbox {
     pub(crate) async fn run(
@@ -131,7 +134,13 @@ mod linux {
                 "/dev",
                 "--tmpfs",
                 "/tmp",
+                "--setenv",
+                "TAPESTRY_WORKSPACE",
+                "/workspace",
             ]);
+            if self.output.is_some() {
+                command.args(["--setenv", "TAPESTRY_OUTPUT", "/output"]);
+            }
             for dir in [
                 "/bin",
                 "/lib",
@@ -183,6 +192,174 @@ mod linux {
                 .spawn()
                 .map_err(|e| SandboxError::Unavailable(e.to_string()))?;
             drop(filter);
+            let stdout = child.stdout.take().expect("piped stdout");
+            let stderr = child.stderr.take().expect("piped stderr");
+            let stdin = child.stdin.take();
+            let send = async move {
+                if let (Some(mut pipe), Some(data)) = (stdin, input) {
+                    if let Err(err) = pipe.write_all(&data).await {
+                        if err.kind() != std::io::ErrorKind::BrokenPipe {
+                            return Err(err);
+                        }
+                    }
+                }
+                Ok(())
+            };
+            let (status, (stdout, stdout_truncated), (stderr, stderr_truncated), ()) =
+                tokio::time::timeout(timeout, async {
+                    tokio::try_join!(child.wait(), capture(stdout), capture(stderr), send)
+                })
+                .await
+                .map_err(|_| SandboxError::Timeout(timeout.as_millis() as u64))??;
+            Ok(Output {
+                success: status.success(),
+                code: status.code(),
+                stdout,
+                stderr: String::from_utf8_lossy(&stderr).into_owned(),
+                stdout_truncated,
+                stderr_truncated,
+            })
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::path::Path;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+    use tokio::process::Command;
+
+    use super::{Output, Sandbox, SandboxError, LIMIT};
+    use crate::WorkspaceAccess;
+
+    async fn capture(mut reader: impl AsyncRead + Unpin) -> std::io::Result<(Vec<u8>, bool)> {
+        let mut data = Vec::new();
+        let mut truncated = false;
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = reader.read(&mut buf).await?;
+            if n == 0 {
+                return Ok((data, truncated));
+            }
+            let keep = n.min(LIMIT - data.len());
+            data.extend_from_slice(&buf[..keep]);
+            truncated |= keep < n;
+        }
+    }
+
+    fn profile_path(path: &Path) -> Result<String, SandboxError> {
+        let path = path
+            .to_str()
+            .ok_or(SandboxError::Invalid("sandbox paths must be UTF-8"))?;
+        if path.contains('\n') || path.contains('\r') {
+            return Err(SandboxError::Invalid(
+                "sandbox paths must not contain line breaks",
+            ));
+        }
+        Ok(format!(
+            "\"{}\"",
+            path.replace('\\', "\\\\").replace('"', "\\\"")
+        ))
+    }
+
+    fn profile(sandbox: &Sandbox) -> Result<String, SandboxError> {
+        let python_root = if sandbox.python3().starts_with("/usr") {
+            Path::new("/usr")
+        } else {
+            sandbox
+                .python3()
+                .parent()
+                .and_then(Path::parent)
+                .ok_or(SandboxError::Invalid("invalid Python installation path"))?
+        };
+        let mut profile = String::from(
+            "(version 1)\n\
+             (import \"system.sb\")\n\
+             (deny default)\n\
+             (deny file-read* (literal \"/private/etc/master.passwd\" \"/private/etc/passwd\" \"/private/var/db/DarwinDirectory/local/recordStore.data\"))\n\
+             (allow process-exec*)\n\
+             (allow process-fork)\n\
+             (deny network*)\n\
+             (allow file-read* (subpath \"/System\") (subpath \"/usr\") (subpath \"/bin\") (subpath \"/private/var/db/dyld\"))\n\
+             (allow file-map-executable (subpath \"/usr/bin\") (subpath \"/bin\"))\n\
+             (allow file-read* (literal \"/private/var/select/sh\"))\n\
+             (allow file-read-metadata (path-ancestors \"/private/var/select/sh\"))\n",
+        );
+        profile.push_str(&format!(
+            "(allow file-read* (subpath {}) (subpath {}))\n",
+            profile_path(&sandbox.workspace)?,
+            profile_path(sandbox.runtime.path())?,
+        ));
+        profile.push_str(&format!(
+            "(allow file-read* file-map-executable (subpath {}))\n\
+             (allow file-read-metadata (path-ancestors {}))\n",
+            profile_path(python_root)?,
+            profile_path(python_root)?
+        ));
+        profile.push_str(&format!(
+            "(allow file-write* (subpath {}))\n",
+            profile_path(sandbox.runtime.path())?
+        ));
+        if sandbox.access == WorkspaceAccess::ReadWrite {
+            profile.push_str(&format!(
+                "(allow file-write* (subpath {}))\n",
+                profile_path(&sandbox.workspace)?
+            ));
+        }
+        if let Some(output) = &sandbox.output {
+            let output = profile_path(output)?;
+            profile.push_str(&format!(
+                "(allow file-read* (subpath {output}))\n\
+                 (allow file-write* (subpath {output}))\n"
+            ));
+        }
+        Ok(profile)
+    }
+
+    impl Sandbox {
+        pub(crate) async fn run(
+            &self,
+            args: &[&str],
+            input: Option<Vec<u8>>,
+            timeout: Duration,
+        ) -> Result<Output, SandboxError> {
+            let profile = profile(self)?;
+            let mut command = Command::new("/usr/bin/sandbox-exec");
+            let python_dir = self
+                .python3()
+                .parent()
+                .ok_or(SandboxError::Invalid("invalid Python installation path"))?;
+            let path = format!("{}:/usr/bin:/bin", python_dir.display());
+            command
+                .env_clear()
+                .args(["-p", &profile, "--"])
+                .args(args)
+                .current_dir(&self.workspace)
+                .env("PATH", path)
+                .env("HOME", self.runtime.path())
+                .env("TMPDIR", self.runtime.path())
+                .env("TAPESTRY_WORKSPACE", &self.workspace)
+                .env(
+                    "LC_ALL",
+                    std::env::var("LC_ALL").unwrap_or_else(|_| "en_US.UTF-8".into()),
+                )
+                .stdin(if input.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            if let Some(output) = &self.output {
+                command.env("TAPESTRY_OUTPUT", output);
+            }
+            let mut child = command
+                .spawn()
+                .map_err(|e| SandboxError::Unavailable(e.to_string()))?;
             let stdout = child.stdout.take().expect("piped stdout");
             let stderr = child.stderr.take().expect("piped stderr");
             let stdin = child.stdin.take();

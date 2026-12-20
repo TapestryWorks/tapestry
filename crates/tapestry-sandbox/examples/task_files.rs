@@ -13,7 +13,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir(&output)?;
     std::fs::write(workspace.join("input.txt"), "original")?;
 
-    let sandbox = Sandbox::bubblewrap(&workspace, Some(&output), WorkspaceAccess::ReadOnly).await?;
+    let sandbox = Sandbox::new(&workspace, Some(&output), WorkspaceAccess::ReadOnly).await?;
     let tools = sandbox.tools();
 
     let steps: [(&str, Value, ToolCallStatus); 5] = [
@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         (
             "shell",
-            json!({"command": "cat /output/report.txt"}),
+            json!({"command": "cat \"$TAPESTRY_OUTPUT/report.txt\""}),
             ToolCallStatus::Completed,
         ),
     ];

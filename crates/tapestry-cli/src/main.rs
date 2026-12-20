@@ -51,7 +51,7 @@ struct Args {
     #[arg(long, value_enum)]
     trace: Vec<TraceBackend>,
 
-    /// Use Linux Bubblewrap for local tools, with the workspace read-only by default.
+    /// Use the host sandbox backend for local tools, with the workspace read-only by default.
     #[arg(long, requires = "sandbox_config_dir")]
     sandbox: bool,
 
@@ -63,7 +63,7 @@ struct Args {
     #[arg(long, requires = "sandbox")]
     sandbox_write: bool,
 
-    /// Optional existing, separate writable task directory mounted at /output.
+    /// Optional existing, separate writable task output directory.
     #[arg(long, requires = "sandbox")]
     sandbox_output: Option<PathBuf>,
 }
@@ -152,7 +152,7 @@ async fn run(args: Args) -> Result<()> {
             .sandbox_config_dir
             .as_deref()
             .context("missing sandbox config directory")?;
-        let tools = Sandbox::bubblewrap(
+        let tools = Sandbox::new(
             &cwd,
             args.sandbox_output.as_deref(),
             if args.sandbox_write {

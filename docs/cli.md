@@ -82,10 +82,12 @@ within the same session.
 
 ## Run host tools in a sandbox
 
-The Bubblewrap backend requires Linux x86-64 or AArch64, `/usr/bin/bwrap`
+Linux uses Bubblewrap and requires x86-64 or AArch64, `/usr/bin/bwrap`
 supporting `--disable-userns`, `/usr/bin/python3`, and a host that permits
-unprivileged user and network namespaces. macOS and Windows do not run this
-backend.
+unprivileged user and network namespaces. macOS uses Seatbelt via
+`/usr/bin/sandbox-exec` and Python 3 (Homebrew or `/usr/bin/python3`). Both
+backends deny network access and fail closed rather than falling back to host
+tools. Windows is not supported.
 After building the CLI, try the same local fixture with real sandbox tools:
 
 ```sh
@@ -101,8 +103,7 @@ cargo run -p tapestry-sandbox --example task_files
 ```
 
 Expect `Read-only workspace preserved; /output/report.txt contains ready.`
-Both demos require a working Bubblewrap host; the Rust example uses temporary
-directories and never mounts your checkout.
+The Rust example uses temporary directories and never exposes your checkout.
 
 For your own tasks, use a dedicated checkout or prepared copy, a trusted
 absolute config directory outside the workspace, and a separate output
@@ -116,18 +117,22 @@ tapestry-cli --sandbox --sandbox-config-dir "$HOME/.tapestry" --sandbox-output "
 ```
 
 `/workspace` is read-only unless you opt into `--sandbox-write`. `/output` is
-writable when configured. Sandbox file tools reject symlinks; `edit_file`
-replaces one exact match. Keep mount trees dedicated, disjoint and free of
-sensitive data or nested mounts. A linked Git worktree's metadata is outside
-its mounted directory; for Git tasks use a standalone clone. Model/API
-traffic (and external tools such as MCP in embedded apps) is outside this
-sandbox; content read by the agent can still go to its model.
+writable when configured. On macOS, where Seatbelt does not provide mount
+aliases, shell commands run with the host workspace as their current directory;
+use `$TAPESTRY_WORKSPACE` and `$TAPESTRY_OUTPUT` for those paths. The file tools
+continue to accept `/workspace` and `/output` on both platforms. Sandbox file
+tools reject symlinks; `edit_file` replaces one exact match. Keep task
+directories dedicated, disjoint and free of sensitive data. A linked Git
+worktree's metadata is outside its task directory; for Git tasks use a
+standalone clone. Model/API traffic (and external tools such as MCP in embedded
+apps) is outside this sandbox; content read by the agent can still go to its
+model.
 
-If setup fails with `enable task sandbox`, check the OS, backend and host
-namespace policy. For example, `NETLINK_ROUTE socket: Operation not permitted`
-means the environment did not allow Bubblewrap to bring up loopback in the new
-network namespace. Try a compatible Linux host. The CLI fails closed rather
-than falling back to host file or shell tools.
+If setup fails with `enable task sandbox`, check the OS and backend
+requirements. On Linux, for example, `NETLINK_ROUTE socket: Operation not
+permitted` means the environment did not allow Bubblewrap to bring up loopback
+in the new network namespace. The CLI fails closed rather than falling back to
+host file or shell tools.
 
 ## Export one trace per turn
 

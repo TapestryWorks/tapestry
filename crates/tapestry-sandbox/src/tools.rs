@@ -76,7 +76,12 @@ fn file_path(path: &str, has_output: bool) -> Result<(&str, Vec<&str>), String> 
     Ok((root, parts))
 }
 
-fn file_input(kind: Kind, args: &Value, has_output: bool) -> Result<Vec<u8>, String> {
+fn file_input(
+    kind: Kind,
+    args: &Value,
+    has_output: bool,
+    map_root: impl FnOnce(&str) -> String,
+) -> Result<Vec<u8>, String> {
     let path = string(args, "path")?;
     if path.len() > 4096 {
         return Err("path is too long".into());
@@ -87,7 +92,7 @@ fn file_input(kind: Kind, args: &Value, has_output: bool) -> Result<Vec<u8>, Str
         Kind::Write => "write",
         Kind::Edit => "edit",
         Kind::Shell => unreachable!(),
-    }, "root": root, "parts": parts, "limit": LIMIT});
+    }, "root": map_root(root), "parts": parts, "limit": LIMIT});
     match kind {
         Kind::Write => request["content"] = json!(string(args, "content")?),
         Kind::Edit => {
@@ -179,11 +184,18 @@ impl SandboxedTool {
                 "stderr": out.stderr, "stdout_truncated": out.stdout_truncated, "stderr_truncated": out.stderr_truncated,
             }).to_string()));
         }
-        let request = file_input(self.kind, args, self.sandbox.output.is_some())?;
+        let request = file_input(self.kind, args, self.sandbox.output.is_some(), |root| {
+            self.sandbox.file_root(root)
+        })?;
+        let python = self
+            .sandbox
+            .python3()
+            .to_str()
+            .ok_or("Python executable path is not UTF-8")?;
         let out = self
             .sandbox
             .run(
-                &["/usr/bin/python3", "-I", "-S", "-c", FILE_HELPER],
+                &[python, "-I", "-S", "-c", FILE_HELPER],
                 Some(request),
                 Duration::from_secs(10),
             )
@@ -231,7 +243,8 @@ mod tests {
         assert!(file_input(
             Kind::Edit,
             &json!({"path":"a", "old_text":"", "new_text":"a"}),
-            false
+            false,
+            str::to_owned,
         )
         .is_err());
     }
