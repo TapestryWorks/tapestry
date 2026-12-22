@@ -96,3 +96,6 @@ Tapestry 是一个采用 Codex SQ/EQ 设计的异步智能体内核：
 - 默认 ReAct 不得受外部 backend 影响。通过 `ExternalAgentLoop` 和 `AgentEngineBuilder::external_agent_kind` 扩展，不把完整外部 harness 伪装成 LLM。
 - 外部 thread/turn 绑定由 Recorder 追加事件，session lease 下核验。不得重放未确认结果的外部动作；外部取消必须等待真实终态或报未知，不伪造成功。外部工具事件仅观察，不重新执行。
 - 外部后端的安全能力与内部工具规则不能默认等价；未支持能力必须明确拒绝。新增实现需提供可运行示例、离线 subprocess fixture 测试及文档。
+
+## Release maintenance
+- Release all nine crates at one shared version and update exact internal workspace dependency versions together. Keep the release allowlist, verification tests and docs/release.md synchronized. Publish only using the protected version-tag workflow.

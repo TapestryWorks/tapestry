@@ -15,3 +15,5 @@ dependencies. Run commands from the repository root unless a guide says otherwis
 The examples live in each crate’s `examples/` directory. Use these guides for
 prerequisites and expected results. The [repository README](../README.md) has
 additional configuration recipes for model providers, memory and telemetry.
+
+- [Publishing releases to crates.io](release.md)

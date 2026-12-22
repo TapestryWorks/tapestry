@@ -34,7 +34,12 @@ prost = "0.14"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 iana-time-zone = "0.1"
 
-tapestry-protocol = { path = "crates/tapestry-protocol" }
+tapestry-protocol = { version = "=0.1.0", path = "crates/tapestry-protocol" }
+tapestry-core = { version = "=0.1.0", path = "crates/tapestry-core" }
+tapestry-agent-codex = { version = "=0.1.0", path = "crates/tapestry-agent-codex" }
+tapestry-sandbox = { version = "=0.1.0", path = "crates/tapestry-sandbox" }
+tapestry-adapter-cli = { version = "=0.1.0", path = "crates/tapestry-adapter-cli" }
+tapestry-adapter-a2a = { version = "=0.1.0", path = "crates/tapestry-adapter-a2a" }
 genai = "0.6"
 reqwest = { version = "0.13", default-features = false }
 rmcp = { version = "3.11", default-features = false, features = [

@@ -6,12 +6,13 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+publish = ["crates-io"]
 
 [features]
 codex = ["dep:tapestry-agent-codex"]
 
 [dependencies]
-tapestry-agent-codex = { path = "../tapestry-agent-codex", optional = true }
+tapestry-agent-codex = { workspace = true, optional = true }
 anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true
@@ -21,9 +22,9 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
-tapestry-adapter-cli = { path = "../tapestry-adapter-cli" }
-tapestry-core = { path = "../tapestry-core" }
-tapestry-sandbox = { path = "../tapestry-sandbox" }
+tapestry-adapter-cli = { workspace = true }
+tapestry-core = { workspace = true }
+tapestry-sandbox = { workspace = true }
 tapestry-protocol.workspace = true
 
 [dev-dependencies]
