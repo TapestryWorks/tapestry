@@ -104,6 +104,13 @@ impl EngineConfig {
                     .into(),
             ));
         }
+        if let Some(kind) = self.defaults.kind.as_deref() {
+            if !known_kinds.contains(&kind) {
+                return Err(CoreError::InvalidInput(format!(
+                    "engine defaults reference unknown agent implementation `{kind}`"
+                )));
+            }
+        }
         for (name, profile) in &self.agents {
             if profile
                 .memory_compression
@@ -113,7 +120,11 @@ impl EngineConfig {
                     "agent profile `{name}`: memory compression requires 0 < target_bytes < trigger_bytes"
                 )));
             }
-            let kind = profile.kind.as_deref().unwrap_or("react");
+            let kind = profile
+                .kind
+                .as_deref()
+                .or(self.defaults.kind.as_deref())
+                .unwrap_or("react");
             if !known_kinds.contains(&kind) {
                 return Err(CoreError::InvalidInput(format!(
                     "agent profile `{name}` references unknown agent implementation `{kind}`"

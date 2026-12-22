@@ -29,6 +29,7 @@ pub fn event_to_item(event: &Event) -> Option<ConversationItem> {
         | EventMsg::HistoryCompacted(_)
         | EventMsg::PersonalMemoryUpdated(_)
         | EventMsg::SessionConfigured(_)
+        | EventMsg::ExternalAgentBinding(_)
         | EventMsg::TurnStarted(_)
         | EventMsg::AssistantMessageStart(_)
         | EventMsg::AssistantMessageDelta(_)

@@ -121,7 +121,7 @@ impl AgentEngine {
         self: &Arc<Self>,
         request: TurnRequest,
     ) -> Result<EngineExecution, CoreError> {
-        self.execute(request, true).await
+        self.execute(request, true, false).await
     }
 
     /// Start a turn through the engine-managed execution boundary.
@@ -133,13 +133,24 @@ impl AgentEngine {
         self: &Arc<Self>,
         request: TurnRequest,
     ) -> Result<EngineExecution, CoreError> {
-        self.execute(request, false).await
+        self.execute(request, false, true).await
+    }
+
+    /// Start a turn only if the selected profile uses an internal loop.
+    /// Protocol frontends with unverified remote cancellation semantics can
+    /// deliberately reject external agent kinds.
+    pub async fn start_internal_turn(
+        self: &Arc<Self>,
+        request: TurnRequest,
+    ) -> Result<EngineExecution, CoreError> {
+        self.execute(request, false, false).await
     }
 
     async fn execute(
         self: &Arc<Self>,
         request: TurnRequest,
         resume: bool,
+        allow_external: bool,
     ) -> Result<EngineExecution, CoreError> {
         validate_request(&request)?;
         let TurnRequest {
@@ -180,9 +191,22 @@ impl AgentEngine {
         };
         let history = SessionHistory::from_events(&events);
         let resources = self.resolve(profile.as_deref(), &settings)?;
+        if !allow_external && resources.external.is_some() {
+            return Err(CoreError::InvalidInput(
+                "this execution entry point does not support external agent loops".into(),
+            ));
+        }
         if resume && !self.supports_checkpoint(&resources) {
             return Err(CoreError::InvalidInput("checkpoint recovery requires the stock ReAct policy without custom middleware or recall".into()));
         }
+        let external_binding = crate::external::resolve_binding(
+            &events,
+            &resources.kind,
+            resources.external.as_deref(),
+        )?;
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let external = resources.external.clone();
+        let external_run = external.is_some();
         let cursor = history.cursor;
         let mut recorder = Recorder::with_projection(
             store.clone(),
@@ -196,6 +220,18 @@ impl AgentEngine {
 
         let configuration_submission_id = SubmissionId::new();
         recorder.begin_submission(configuration_submission_id);
+        // Reserve the first external session before any TurnStarted event.
+        // This is a configuration event (no logical turn ID), so successful
+        // turn submissions retain their original lifecycle ordering.
+        if let Some(binding) = external_binding.as_ref().filter(|_| {
+            !events
+                .iter()
+                .any(|e| matches!(e.msg, EventMsg::ExternalAgentBinding(_)))
+        }) {
+            recorder
+                .record(EventMsg::ExternalAgentBinding(binding.clone()))
+                .await?;
+        }
         recorder
             .record(EventMsg::SessionConfigured(SessionConfiguredEvent {
                 session_id,
@@ -215,7 +251,18 @@ impl AgentEngine {
                 session_id,
                 task_id: turn_id,
             };
-            let result = if let Some(checkpoint) = checkpoint {
+            let result = if let (Some(backend), Some(binding)) = (external, external_binding) {
+                identity
+                    .scope(crate::external::drive(
+                        &mut recorder,
+                        backend.as_ref(),
+                        binding,
+                        content,
+                        name,
+                        cancel_rx,
+                    ))
+                    .await
+            } else if let Some(checkpoint) = checkpoint {
                 identity
                     .scope(crate::turn::driver::resume(
                         &mut recorder,
@@ -247,7 +294,21 @@ impl AgentEngine {
             }
             result
         });
-        let cancellation = worker.abort_handle();
+        // Preserve the public AbortHandle contract (server and SDK) while
+        // routing external cancellation into a cooperative signal instead of
+        // dropping the remote-driving future.
+        let (cancellation, cancel_proxy) = if external_run {
+            let proxy = tokio::spawn(std::future::pending::<()>());
+            let handle = proxy.abort_handle();
+            let cleanup = handle.clone();
+            tokio::spawn(async move {
+                let _ = proxy.await;
+                cancel_tx.send_replace(true);
+            });
+            (handle, Some(cleanup))
+        } else {
+            (worker.abort_handle(), None)
+        };
         let (completion_tx, completion_rx) = watch::channel(None);
         tokio::spawn(async move {
             let result = match worker.await {
@@ -255,6 +316,9 @@ impl AgentEngine {
                 Ok(Err(error)) => Err(error.to_string()),
                 Err(error) => Err(format!("turn execution worker failed: {error}")),
             };
+            if let Some(proxy) = cancel_proxy {
+                proxy.abort();
+            }
             lease_completion.wait().await;
             completion_tx.send_replace(Some(result));
         });

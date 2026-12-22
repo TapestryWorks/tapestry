@@ -19,6 +19,21 @@ use tapestry_sandbox::{Sandbox, WorkspaceAccess};
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
+    /// Use an external read-only Codex App Server instead of ReAct (absolute executable).
+    #[cfg(feature = "codex")]
+    #[arg(long, requires = "codex_installation", conflicts_with_all = ["agent", "sandbox", "memory_compression", "personal_memory", "trace"])]
+    codex_program: Option<PathBuf>,
+
+    /// Trusted identity for the selected Codex installation/account.
+    #[cfg(feature = "codex")]
+    #[arg(long, requires = "codex_program")]
+    codex_installation: Option<String>,
+
+    /// Optional Codex model name.
+    #[cfg(feature = "codex")]
+    #[arg(long, requires = "codex_program")]
+    codex_model: Option<String>,
+
     /// Agent name in the selected configuration. Omit for the built-in prompt.
     #[arg(short, long)]
     agent: Option<String>,
@@ -144,6 +159,50 @@ async fn run(args: Args) -> Result<()> {
             .is_none_or(|prompt| !prompt.trim().is_empty()),
         "prompt must not be empty"
     );
+    #[cfg(feature = "codex")]
+    if let Some(program) = args.codex_program.as_ref() {
+        let cwd = std::env::current_dir()?.canonicalize()?;
+        let mut backend = tapestry_agent_codex::CodexAgent::new(
+            program,
+            cwd,
+            args.codex_installation
+                .as_deref()
+                .context("missing Codex installation ID")?,
+        )?;
+        if let Some(model) = args.codex_model.clone() {
+            backend = backend.model(model);
+        }
+        let engine = AgentEngine::builder(Arc::new(tapestry_core::MockLlm))
+            .external_agent_kind("codex", Arc::new(backend))
+            .config(EngineConfig {
+                defaults: AgentProfile {
+                    kind: Some("codex".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .build()
+            .await?;
+        let mut diagnostics = io::stderr();
+        let more_prompts = args.interactive.then(|| io::stdin().lock().lines());
+        return run_engine_session(
+            engine,
+            None,
+            args.prompt
+                .into_iter()
+                .map(Ok)
+                .chain(more_prompts.into_iter().flatten()),
+            SessionOutput {
+                stdout: &mut io::stdout().lock(),
+                turn_errors: args
+                    .interactive
+                    .then_some(&mut diagnostics as &mut dyn Write),
+            },
+            None,
+            SessionSettings::default(),
+        )
+        .await;
+    }
     let compression = args.compression()?;
     let more_prompts = args.interactive.then(|| io::stdin().lock().lines());
     let cwd = std::env::current_dir().context("determine current working directory")?;
@@ -232,7 +291,7 @@ async fn run_session(
     agent_name: Option<String>,
     prompts: impl IntoIterator<Item = io::Result<String>>,
     tools: Vec<Arc<dyn Tool>>,
-    mut output: SessionOutput<'_>,
+    output: SessionOutput<'_>,
     reporter: Option<TraceReporter>,
     settings: SessionSettings,
 ) -> Result<()> {
@@ -265,6 +324,17 @@ async fn run_session(
         engine_builder = engine_builder.trace_reporter(reporter.clone());
     }
     let engine = engine_builder.build().await.context("build agent engine")?;
+    run_engine_session(engine, profile_name, prompts, output, reporter, settings).await
+}
+
+async fn run_engine_session(
+    engine: Arc<AgentEngine>,
+    profile_name: Option<String>,
+    prompts: impl IntoIterator<Item = io::Result<String>>,
+    mut output: SessionOutput<'_>,
+    reporter: Option<TraceReporter>,
+    settings: SessionSettings,
+) -> Result<()> {
     let store: Arc<dyn EventStore> = Arc::new(InMemoryEventStore::new());
     let mut session_id: Option<SessionId> = None;
     let result = async {

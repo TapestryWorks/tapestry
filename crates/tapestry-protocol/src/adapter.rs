@@ -22,7 +22,7 @@ impl EventMsg {
     /// Return the intrinsic category of this event.
     pub fn category(&self) -> EventCategory {
         match self {
-            Self::SessionConfigured(_) => EventCategory::Session,
+            Self::SessionConfigured(_) | Self::ExternalAgentBinding(_) => EventCategory::Session,
             Self::TurnStarted(_) | Self::TurnComplete(_) | Self::TurnAborted(_) => {
                 EventCategory::Lifecycle
             }
@@ -47,6 +47,7 @@ impl EventMsg {
             Self::Warning(_) => "warning",
             Self::Error(_) => "error",
             Self::SessionConfigured(_) => "session_configured",
+            Self::ExternalAgentBinding(_) => "external_agent_binding",
             Self::TurnStarted(_) => "turn_started",
             Self::UserMessage(_) => "user_message",
             Self::EnvironmentContextUpdated(_) => "environment_context_updated",
@@ -135,6 +136,16 @@ mod tests {
 
     fn all_messages() -> Vec<(EventMsg, EventCategory)> {
         vec![
+            (
+                EventMsg::ExternalAgentBinding(ExternalAgentBindingEvent {
+                    kind: "codex".into(),
+                    backend_id: "test".into(),
+                    thread_id: Some("thread".into()),
+                    external_turn_id: Some("turn".into()),
+                    cumulative_usage: None,
+                }),
+                EventCategory::Session,
+            ),
             (
                 EventMsg::SessionConfigured(SessionConfiguredEvent {
                     session_id: SessionId::new(),

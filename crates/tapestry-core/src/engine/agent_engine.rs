@@ -51,6 +51,7 @@ pub struct AgentEngine {
     tools: Arc<Tools>,
     skills: Arc<Skills>,
     agent_kinds: BTreeMap<String, AgentFactory>,
+    external_kinds: BTreeMap<String, Arc<dyn crate::ExternalAgentLoop>>,
     stock_react: AgentFactory,
     middlewares: Vec<Arc<dyn Middleware>>,
     config: ArcSwap<EngineConfig>,
@@ -72,6 +73,7 @@ impl AgentEngine {
             tools,
             skills: Arc::new(Skills::default()),
             agent_kinds: builder.agent_kinds,
+            external_kinds: builder.external_kinds,
             stock_react: builder.stock_react,
             middlewares: Vec::new(),
             config: ArcSwap::new(Arc::new(EngineConfig::default())),
@@ -107,7 +109,12 @@ impl AgentEngine {
     /// memory-compression policy. Never adds or removes resources from the
     /// pool: MCP servers, tools and skills stay exactly as built.
     pub fn update_config(&self, config: EngineConfig) -> Result<(), CoreError> {
-        let known_kinds: Vec<&str> = self.agent_kinds.keys().map(String::as_str).collect();
+        let known_kinds: Vec<&str> = self
+            .agent_kinds
+            .keys()
+            .chain(self.external_kinds.keys())
+            .map(String::as_str)
+            .collect();
         config.validate(&known_kinds)?;
         self.config.store(Arc::new(config));
         Ok(())
@@ -167,9 +174,43 @@ impl AgentEngine {
             .and_then(|p| p.kind.as_deref())
             .or(defaults.kind.as_deref())
             .unwrap_or(REACT_AGENT_KIND);
-        let factory = self.agent_kinds.get(kind).cloned().ok_or_else(|| {
-            CoreError::InvalidInput(format!("unknown agent implementation `{kind}`"))
-        })?;
+        let external = self.external_kinds.get(kind).cloned();
+        let factory = if external.is_some() {
+            // Only the external backend drives this turn. The stock factory remains
+            // present for source compatibility with existing TurnResources consumers.
+            self.stock_react.clone()
+        } else {
+            self.agent_kinds.get(kind).cloned().ok_or_else(|| {
+                CoreError::InvalidInput(format!("unknown agent implementation `{kind}`"))
+            })?
+        };
+        if let Some(backend) = &external {
+            // Explicit internal-only overrides must not silently disappear,
+            // even if the chosen value equals the built-in default.
+            let unsupported = |settings: &SessionSettings| {
+                settings.model.is_some()
+                    || settings.max_tool_iterations.is_some()
+                    || settings.include_time_context.is_some()
+            };
+            if unsupported(session_settings)
+                || unsupported(&defaults.settings())
+                || profile.is_some_and(|p| unsupported(&p.settings()))
+                || tool_filter != Default::default()
+                || skill_filter != Default::default()
+                || self.history_recall
+                || self.trace_reporter.is_some()
+                || !self.middlewares.is_empty()
+                || config.personal_memory
+                || config.memory_compression.is_some()
+                || config.max_tool_iterations != AgentConfig::default().max_tool_iterations
+                || config.system_prompt.is_some()
+                || config.agent_name.is_some()
+                || config.model != AgentConfig::default().model
+            {
+                return Err(CoreError::InvalidInput("external backend cannot honor internal tool/skill filters, middleware, trace, memory, model/prompt, time context or iteration settings; configure the backend explicitly".into()));
+            }
+            config.model = backend.model_label().to_owned();
+        }
 
         Ok(TurnResources {
             config,
@@ -178,6 +219,8 @@ impl AgentEngine {
             middlewares: self.middlewares.clone(),
             skills,
             factory,
+            kind: kind.to_owned(),
+            external,
         })
     }
 
@@ -210,7 +253,8 @@ impl AgentEngine {
     }
 
     pub(crate) fn supports_checkpoint(&self, resources: &TurnResources) -> bool {
-        Arc::ptr_eq(&self.stock_react, &resources.factory)
+        resources.external.is_none()
+            && Arc::ptr_eq(&self.stock_react, &resources.factory)
             && resources.middlewares.is_empty()
             && !self.history_recall
             && !resources.config.personal_memory
@@ -226,6 +270,11 @@ impl AgentEngine {
         resources: TurnResources,
         clock: &dyn Clock,
     ) -> Result<(), CoreError> {
+        if resources.external.is_some() {
+            return Err(CoreError::InvalidInput(
+                "external loop requires AgentEngine::start_turn".into(),
+            ));
+        }
         Turn::new(turn_id, content, name, resources)
             .run(
                 recorder,
@@ -247,6 +296,7 @@ pub struct AgentEngineBuilder {
     skills: Vec<Arc<dyn Skill>>,
     mcp_servers: Vec<Arc<dyn McpServer>>,
     agent_kinds: BTreeMap<String, AgentFactory>,
+    external_kinds: BTreeMap<String, Arc<dyn crate::ExternalAgentLoop>>,
     stock_react: AgentFactory,
     middlewares: Vec<Arc<dyn Middleware>>,
     config: EngineConfig,
@@ -270,6 +320,7 @@ impl AgentEngineBuilder {
             mcp_servers: Vec::new(),
             stock_react: agent_kinds[REACT_AGENT_KIND].clone(),
             agent_kinds,
+            external_kinds: BTreeMap::new(),
             middlewares: Vec::new(),
             config: EngineConfig::default(),
             history_recall: false,
@@ -319,6 +370,16 @@ impl AgentEngineBuilder {
             + 'static,
     ) -> Self {
         self.agent_kinds.insert(name.into(), Arc::new(factory));
+        self
+    }
+
+    /// Register an independent, optional turn-level agent loop.
+    pub fn external_agent_kind(
+        mut self,
+        name: impl Into<String>,
+        backend: Arc<dyn crate::ExternalAgentLoop>,
+    ) -> Self {
+        self.external_kinds.insert(name.into(), backend);
         self
     }
 
@@ -394,7 +455,22 @@ impl AgentEngineBuilder {
     }
 
     fn assemble(self, tools: Tools, skills: Skills) -> Result<Arc<AgentEngine>, CoreError> {
-        let known_kinds: Vec<&str> = self.agent_kinds.keys().map(String::as_str).collect();
+        for (kind, backend) in &self.external_kinds {
+            if kind.trim().is_empty()
+                || backend.identity().trim().is_empty()
+                || self.agent_kinds.contains_key(kind)
+            {
+                return Err(CoreError::InvalidInput(format!(
+                    "invalid or duplicate external agent kind `{kind}`"
+                )));
+            }
+        }
+        let known_kinds: Vec<&str> = self
+            .agent_kinds
+            .keys()
+            .chain(self.external_kinds.keys())
+            .map(String::as_str)
+            .collect();
         self.config.validate(&known_kinds)?;
 
         Ok(Arc::new(AgentEngine {
@@ -402,6 +478,7 @@ impl AgentEngineBuilder {
             tools: Arc::new(tools),
             skills: Arc::new(skills),
             agent_kinds: self.agent_kinds,
+            external_kinds: self.external_kinds,
             stock_react: self.stock_react,
             middlewares: self.middlewares,
             config: ArcSwap::new(Arc::new(self.config)),
