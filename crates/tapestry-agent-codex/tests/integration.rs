@@ -313,7 +313,11 @@ async fn explicit_unsupported_settings_are_rejected_even_at_defaults() {
         assert!(engine.start_turn(req).await.is_err());
     }
     let mut config = (*engine.config()).clone();
-    config.agents.get_mut("coding").unwrap().include_time_context = Some(true);
+    config
+        .agents
+        .get_mut("coding")
+        .unwrap()
+        .include_time_context = Some(true);
     engine.update_config(config).unwrap();
     let mut req = TurnRequest::new("first", store);
     req.profile = Some("coding".into());
