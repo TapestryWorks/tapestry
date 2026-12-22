@@ -48,6 +48,12 @@ that have not appeared in the public index. A mirror/source replacement
 may interfere with the temporary workspace registry; use an unmodified
 Cargo configuration for release verification.
 
+The main `CI` workflow must pass before release. The separate
+`macOS CI (optional)` workflow still runs the macOS workspace check on PRs
+and main pushes (and can be dispatched manually), but runner delays,
+or cancellations do not block the release gate. Investigate actual macOS
+build failures before publishing; the release preflight remains mandatory.
+
 After the version PR is merged and the release is approved, a trusted
 maintainer can tag and push the exact reviewed commit:
 
