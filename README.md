@@ -16,7 +16,8 @@ Rust SDK, CLI, sandbox, tracing, and the HTTP/A2A server.
 | Crate | Description |
 |-------|-------------|
 | [`tapestry-protocol`](crates/tapestry-protocol) | SQ/EQ protocol types (`Submission`, `Command`, `Event`, `EventMsg`) |
-| [`tapestry-core`](crates/tapestry-core) | Session lifecycle, agent loop, model + tool interfaces |
+| [`tapestry-core`](crates/tapestry-core) | Session lifecycle, internal/external agent loop ports, model + tool interfaces |
+| [`tapestry-agent-codex`](crates/tapestry-agent-codex) | Optional external Codex App Server agent loop |
 | [`tapestry-sandbox`](crates/tapestry-sandbox) | Task-scoped sandboxed shell and file tools (Linux Bubblewrap and macOS Seatbelt backends) |
 | [`tapestry-adapter-agui`](crates/tapestry-adapter-agui) | Tapestry event stream to AG-UI 1.0 events |
 | [`tapestry-adapter-a2a`](crates/tapestry-adapter-a2a) | Tapestry event stream to A2A 1.0 streaming responses |

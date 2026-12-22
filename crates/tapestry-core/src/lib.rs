@@ -7,6 +7,8 @@ pub mod clock;
 pub mod context;
 pub mod engine;
 pub mod error;
+pub mod external;
+pub use external::{ExternalAgentLoop, ExternalObservation, ExternalOutcome, ExternalTurnContext};
 pub mod formatter;
 pub mod mcp;
 pub mod memory;

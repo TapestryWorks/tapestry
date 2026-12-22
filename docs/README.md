@@ -8,6 +8,7 @@ dependencies. Run commands from the repository root unless a guide says otherwis
 | --- | --- |
 | Build an agent in Rust, register tools, or manage session history | [Rust SDK](sdk.md) |
 | Run a single CLI turn or an interactive conversation | [CLI, sandbox and traces](cli.md) |
+| Select an external Codex App Server loop | [External agent loop](external-agent-loop.md) |
 | Serve native HTTP/SSE, or submit and retrieve durable A2A tasks | [HTTP and A2A](server.md) |
 | Understand configuration, IDs, event ordering, and how components fit together | [Architecture](architecture.md) and [session state](session-state.md) |
 

@@ -51,7 +51,7 @@ impl ServerState {
         let execution = if resume {
             self.engine.resume_checkpoint(request).await
         } else {
-            self.engine.start_turn(request).await
+            self.engine.start_internal_turn(request).await
         }
         .map_err(core_failure)?;
         Ok(Turn::new(execution, true))

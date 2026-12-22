@@ -90,3 +90,9 @@ Tapestry 是一个采用 Codex SQ/EQ 设计的异步智能体内核：
 - 领域错误使用 `thiserror` 枚举（`ProtocolError`、`CoreError`），并通过 `Result` 传播。模型或工具实现不应自行转换协议错误事件；该转换应保留在会话边界。
 - 测试放在源码文件内的 `#[cfg(test)] mod tests` 模块中。异步测试使用 `#[tokio::test]`；协议测试验证序列化结构或往返相等性；核心测试使用 `MockLlm`、内存通道和 `Tools`。
 - 事件顺序属于可观察行为：成功回合以 `TurnStarted` 开始，每条助手消息依次为 `AssistantMessageStart`、零或多个 `AssistantMessageDelta`、`AssistantMessage`（文本以最终响应为准，增量不进入 history；空输出不发这些事件），每次工具调用由匹配的 `ToolCallBegin`/`ToolCallEnd` 包围，最后发送汇总的 `TokenCount` 和 `TurnComplete`。修改生命周期语义或公开操作/事件分类时，应同步更新测试和 `docs/architecture.md`。
+
+
+## 外部 Agent Loop
+- 默认 ReAct 不得受外部 backend 影响。通过 `ExternalAgentLoop` 和 `AgentEngineBuilder::external_agent_kind` 扩展，不把完整外部 harness 伪装成 LLM。
+- 外部 thread/turn 绑定由 Recorder 追加事件，session lease 下核验。不得重放未确认结果的外部动作；外部取消必须等待真实终态或报未知，不伪造成功。外部工具事件仅观察，不重新执行。
+- 外部后端的安全能力与内部工具规则不能默认等价；未支持能力必须明确拒绝。新增实现需提供可运行示例、离线 subprocess fixture 测试及文档。

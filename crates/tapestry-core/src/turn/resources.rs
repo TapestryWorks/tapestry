@@ -16,4 +16,6 @@ pub struct TurnResources {
     pub middlewares: Vec<Arc<dyn Middleware>>,
     pub skills: Arc<Skills>,
     pub factory: AgentFactory,
+    pub kind: String,
+    pub external: Option<Arc<dyn crate::ExternalAgentLoop>>,
 }

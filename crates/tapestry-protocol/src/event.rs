@@ -30,6 +30,7 @@ pub enum EventMsg {
     Warning(WarningEvent),
     Error(ErrorEvent),
     SessionConfigured(SessionConfiguredEvent),
+    ExternalAgentBinding(ExternalAgentBindingEvent),
     TurnStarted(TurnStartedEvent),
     UserMessage(UserMessageEvent),
     EnvironmentContextUpdated(EnvironmentContextUpdatedEvent),
@@ -62,6 +63,21 @@ pub struct ErrorEvent {
 pub struct SessionConfiguredEvent {
     pub session_id: SessionId,
     pub model: String,
+}
+
+/// Durable routing state for an externally managed thread and turn.
+/// A binding without thread_id reserves the session for that backend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalAgentBindingEvent {
+    pub kind: String,
+    pub backend_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_turn_id: Option<String>,
+    /// Most recent authoritative cumulative usage, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cumulative_usage: Option<TokenUsage>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

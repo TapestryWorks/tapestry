@@ -760,3 +760,16 @@ projection within a session.
 The native event feed carries the snapshot. AG-UI exposes it as a CUSTOM event
 when the Context filter is selected. A2A and the CLI leave it out of their
 rendered output.
+
+
+## Optional external Agent Loop
+
+An external harness is a turn-level backend, not a model adapter. The core
+`ExternalAgentLoop` port is independently registered via
+`AgentEngineBuilder::external_agent_kind` and selected with the same
+`AgentProfile.kind` as internal factories. Default ReAct remains unchanged.
+The optional `tapestry-agent-codex` crate implements App Server stdio.
+Session leases protect the backend/thread/turn binding event and its
+observations. Cancellation is cooperative for external turns, delivered by
+a proxy using the existing execution AbortHandle. ReAct checkpoint recovery
+never applies to external turns. See [usage and limitations](external-agent-loop.md).
