@@ -4,3 +4,5 @@ Cargo.lock
 .tapestry
 .github/prompts
 .github/skills
+
+__pycache__/

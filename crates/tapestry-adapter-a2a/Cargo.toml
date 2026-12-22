@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+publish = ["crates-io"]
 
 [dependencies]
 serde = { workspace = true }
@@ -13,5 +14,5 @@ serde_json = { workspace = true }
 tapestry-protocol = { workspace = true }
 
 [dev-dependencies]
-tapestry-core = { path = "../tapestry-core" }
+tapestry-core = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

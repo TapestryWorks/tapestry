@@ -1,0 +1,70 @@
+name: Publish crates.io
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# Serialize releases, including reruns after partial success. Never cancel an upload.
+concurrency:
+  group: crates-io-release
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.repository == 'TapestryWorks/tapestry' && github.ref_protected && github.event.deleted == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install stable Rust
+        run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
+      - name: Validate protected release tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python3 scripts/release.py plan --tag "$RELEASE_TAG"
+      - name: Release checks
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_release.py'
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo test --workspace --all-features
+          cargo package --workspace --all-features --registry crates-io
+      - name: Verify registry and package state
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 scripts/release.py inspect --tag "$RELEASE_TAG"
+
+  publish:
+    needs: preflight
+    if: github.repository == 'TapestryWorks/tapestry' && github.ref_protected
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install stable Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Verify tag and packages without publish token
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python3 scripts/release.py plan --tag "$RELEASE_TAG"
+          cargo package --workspace --all-features --registry crates-io
+          python3 scripts/release.py inspect --tag "$RELEASE_TAG"
+      - name: Publish or resume release
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: python3 scripts/release.py publish --tag "$RELEASE_TAG"
