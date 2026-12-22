@@ -770,6 +770,8 @@ An external harness is a turn-level backend, not a model adapter. The core
 `AgentProfile.kind` as internal factories. Default ReAct remains unchanged.
 The optional `tapestry-agent-codex` crate implements App Server stdio.
 Session leases protect the backend/thread/turn binding event and its
-observations. Cancellation is cooperative for external turns, delivered by
+observations. The first backend reservation is a configuration event recorded
+before TurnStarted; an unstarted reservation can resume only on the same
+backend. Cancellation is cooperative for external turns, delivered by
 a proxy using the existing execution AbortHandle. ReAct checkpoint recovery
 never applies to external turns. See [usage and limitations](external-agent-loop.md).

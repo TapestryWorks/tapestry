@@ -245,6 +245,15 @@ pub(crate) fn resolve_binding(
                 .rev()
                 .find(|e| matches!(e.msg, EventMsg::TurnStarted(_)))
                 .and_then(|e| e.turn_id);
+            // A reservation written before the first TurnStarted cannot
+            // have caused a remote action. It can safely be resumed, but
+            // still prevents switching backend kind or identity.
+            if last_turn.is_none()
+                && binding.thread_id.is_none()
+                && binding.external_turn_id.is_none()
+            {
+                return Ok(Some(binding));
+            }
             if !last_turn.is_some_and(|id| {
                 events.iter().any(|e| {
                     e.turn_id == Some(id)

@@ -220,6 +220,18 @@ impl AgentEngine {
 
         let configuration_submission_id = SubmissionId::new();
         recorder.begin_submission(configuration_submission_id);
+        // Reserve the first external session before any TurnStarted event.
+        // This is a configuration event (no logical turn ID), so successful
+        // turn submissions retain their original lifecycle ordering.
+        if let Some(binding) = external_binding.as_ref().filter(|_| {
+            !events
+                .iter()
+                .any(|e| matches!(e.msg, EventMsg::ExternalAgentBinding(_)))
+        }) {
+            recorder
+                .record(EventMsg::ExternalAgentBinding(binding.clone()))
+                .await?;
+        }
         recorder
             .record(EventMsg::SessionConfigured(SessionConfiguredEvent {
                 session_id,

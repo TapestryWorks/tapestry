@@ -43,7 +43,7 @@ struct Args {
 
     /// Use a trusted local Codex App Server instead of ReAct. Loopback only, read-only.
     #[cfg(feature = "codex")]
-    #[arg(long, requires_all = ["codex_cwd", "codex_installation"], conflicts_with_all = ["mock", "model_endpoint", "allow_unauthenticated_remote"])]
+    #[arg(long, requires_all = ["codex_cwd", "codex_installation"], conflicts_with_all = ["mock", "model_endpoint", "allow_unauthenticated_remote", "model", "system_prompt"])]
     codex_program: Option<std::path::PathBuf>,
 
     #[cfg(feature = "codex")]
@@ -58,16 +58,17 @@ struct Args {
     #[arg(long, requires = "codex_program")]
     codex_model: Option<String>,
 
-    /// Model name (uses the provider's standard API-key environment variable).
-    #[arg(long, default_value = "gpt-4o-mini")]
-    model: String,
+    /// Local model name (default: gpt-4o-mini).
+    #[arg(long)]
+    model: Option<String>,
 
     /// Optional OpenAI-compatible model API base URL.
     #[arg(long)]
     model_endpoint: Option<String>,
 
-    #[arg(long, default_value = "You are a helpful assistant.")]
-    system_prompt: String,
+    /// Local system prompt (default: You are a helpful assistant.).
+    #[arg(long)]
+    system_prompt: Option<String>,
 
     /// Use the deterministic mock model without API credentials.
     #[arg(long)]
@@ -171,10 +172,11 @@ async fn build_engine(args: &Args) -> Result<Arc<AgentEngine>> {
             .await
             .context("build Codex agent engine");
     }
+    let model_name = args.model.as_deref().unwrap_or("gpt-4o-mini");
     let model: Arc<dyn Llm> = if args.mock {
         Arc::new(MockLlm)
     } else {
-        let mut provider = GenaiProviderConfig::new(&args.model);
+        let mut provider = GenaiProviderConfig::new(model_name);
         if let Some(endpoint) = args.model_endpoint.clone() {
             provider = provider.with_endpoint(endpoint);
         }
@@ -186,9 +188,13 @@ async fn build_engine(args: &Args) -> Result<Arc<AgentEngine>> {
                 model: Some(if args.mock {
                     "mock-model".into()
                 } else {
-                    args.model.clone()
+                    model_name.to_owned()
                 }),
-                system_prompt: Some(args.system_prompt.clone()),
+                system_prompt: Some(
+                    args.system_prompt
+                        .clone()
+                        .unwrap_or_else(|| "You are a helpful assistant.".into()),
+                ),
                 ..Default::default()
             },
             ..Default::default()
@@ -201,6 +207,30 @@ async fn build_engine(args: &Args) -> Result<Arc<AgentEngine>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "codex")]
+    #[test]
+    fn codex_rejects_explicit_local_model_and_prompt() {
+        let base = [
+            "tapestry-server",
+            "--codex-program",
+            "/codex",
+            "--codex-cwd",
+            "/workspace",
+            "--codex-installation",
+            "test",
+        ];
+        assert!(Args::try_parse_from(base).is_ok());
+        for (flag, value) in [
+            ("--model", "gpt-4o-mini"),
+            ("--system-prompt", "You are a helpful assistant."),
+        ] {
+            let result = Args::try_parse_from(base.into_iter().chain([flag, value]));
+            assert!(
+                matches!(result, Err(error) if error.kind() == clap::error::ErrorKind::ArgumentConflict)
+            );
+        }
+    }
 
     #[test]
     fn single_turn_server_does_not_offer_personal_memory_flag() {

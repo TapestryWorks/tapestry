@@ -129,6 +129,11 @@ impl CodexAgent {
     }
 }
 
+enum RpcReply {
+    Result(Value),
+    Rejected,
+}
+
 struct Rpc {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -242,6 +247,13 @@ impl Rpc {
         Ok(v)
     }
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, CoreError> {
+        match self.request_reply(method, params).await? {
+            RpcReply::Result(value) => Ok(value),
+            RpcReply::Rejected => Err(err(format!("{method} rejected"))),
+        }
+    }
+    // A well-formed rejection is distinct from a broken transport/protocol.
+    async fn request_reply(&mut self, method: &str, params: Value) -> Result<RpcReply, CoreError> {
         self.next_id += 1;
         let id = self.next_id;
         self.send(json!({"id":id,"method":method,"params":params}))
@@ -252,12 +264,19 @@ impl Rpc {
                 .await
                 .map_err(|_| err(format!("{method} timed out")))??;
             if v.get("id") == Some(&json!(id)) {
-                if v.get("error").is_some() {
-                    return Err(err(format!("{method} rejected")));
+                if let Some(error) = v.get("error") {
+                    if v.get("result").is_some()
+                        || error["code"].as_i64().is_none()
+                        || error["message"].as_str().is_none()
+                    {
+                        return Err(err("malformed RPC error response"));
+                    }
+                    return Ok(RpcReply::Rejected);
                 }
                 return v
                     .get("result")
                     .cloned()
+                    .map(RpcReply::Result)
                     .ok_or_else(|| err("missing result"));
             }
             if v.get("id").is_some() {
@@ -384,7 +403,13 @@ impl Items {
                     "mcpToolCall" => {
                         json!({"server":item["server"],"tool":item["tool"],"arguments":item["arguments"]})
                     }
-                    _ => json!({"item_type":kind}),
+                    "dynamicToolCall" => {
+                        json!({"tool":item["tool"],"arguments":item["arguments"]})
+                    }
+                    "webSearch" => json!({"query":item["query"],"action":item["action"]}),
+                    "fileChange" => json!({"changes":item["changes"]}),
+                    // Preserve provider-specific fields without re-executing the action.
+                    _ => item.clone(),
                 };
                 ctx.observe(ExternalObservation::ToolStart(ToolCallBeginEvent {
                     tool_call_id: cid.clone(),
@@ -398,14 +423,29 @@ impl Items {
             };
             if done {
                 let status = item["status"].as_str();
-                let success = status == Some("completed")
-                    && (kind != "commandExecution" || item["exitCode"].as_i64() == Some(0));
-                let output = item["aggregatedOutput"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| {
-                        format!("External item status: {}", status.unwrap_or("unknown"))
-                    });
+                let success = match kind {
+                    // Web search has no common status field; item/completed
+                    // (or the completed turn snapshot) is its terminal evidence.
+                    "webSearch" if status.is_none() => true,
+                    "commandExecution" => {
+                        status == Some("completed") && item["exitCode"].as_i64() == Some(0)
+                    }
+                    "dynamicToolCall" => {
+                        status == Some("completed") && item["success"].as_bool() == Some(true)
+                    }
+                    "mcpToolCall" => status == Some("completed") && item["error"].is_null(),
+                    _ => status == Some("completed"),
+                };
+                // Keep shell text compatible with existing consumers. Other
+                // item types carry structured data, not aggregatedOutput.
+                let output = if kind == "commandExecution" {
+                    item["aggregatedOutput"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| item.to_string())
+                } else {
+                    item.to_string()
+                };
                 ctx.observe(ExternalObservation::ToolComplete(ToolCallEndEvent {
                     result: ToolResult {
                         call_id: cid,
@@ -510,13 +550,11 @@ impl CodexAgent {
             // Wait for turn/started or a matching execution item, then interrupt.
             if started && !interrupted && *cancel.borrow() {
                 interrupted = true;
-                if rpc
-                    .request("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
-                    .await
-                    .is_err()
-                {
-                    // A terminal event may race the response; await its actual status.
-                }
+                // An explicit rejection can race a terminal event. Transport,
+                // protocol and unsolicited-request errors must fail closed.
+                let _reply = rpc
+                    .request_reply("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
+                    .await?;
             }
             let v = if started && !interrupted {
                 tokio::select! {r=rpc.next()=>r?, r=cancel.changed()=>{ if r.is_err(){return Err(err("cancel channel closed"));} continue; }}
@@ -565,6 +603,9 @@ impl CodexAgent {
                             // Interrupted commands may still be listed as running;
                             // don't invent completion for them.
                             if item["type"] == "agentMessage"
+                                || (status == "completed"
+                                    && item["type"] == "webSearch"
+                                    && item["status"].is_null())
                                 || item["status"].as_str().is_some_and(|s| {
                                     matches!(s, "completed" | "failed" | "declined" | "interrupted")
                                 })

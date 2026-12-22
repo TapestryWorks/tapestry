@@ -42,15 +42,18 @@ and backend identity. Keep the same trusted account/CODEX_HOME. Do not reuse
 an installation ID for different account/configuration state. Do not operate the
 same external thread concurrently from another client; Codex does not expose
 an atomic compare-and-start operation for this adapter. Do not reuse a
-session across internal/external backends. The backend uses fresh owned child
+session across internal/external backends. The initial external routing
+reservation is persisted during session configuration before the first
+TurnStarted. If only this reservation survives a restart, the same backend
+can start the first turn; switching backend is still rejected. The backend uses fresh owned child
 processes and `thread/resume`, then verifies the last remote turn before
 sending new input. An uncertain or failed turn blocks further submissions on
 that session; inspect the external action outcome rather than blindly retry.
 
 Use optional `.model("...")` and `.timeouts(...)` on CodexAgent; default model
 is selected by the installed Codex configuration. Local model/prompt overrides,
-non-default iteration cap, memory, middleware, tracing and explicit local
-tool/skill filters are not supported by the external path. Explicitly rejected
+explicit iteration cap, time-context overrides, memory, middleware, tracing
+and explicit local tool/skill filters are not supported by the external path. Explicit overrides are rejected
 to avoid silently applying different permissions. Keep internal-only settings
 on a separate named ReAct profile, not global defaults. Local resources are not
 exported to external Codex tools.
@@ -81,7 +84,8 @@ cargo run -p tapestry-server --features codex -- --codex-program /absolute/path/
 
 These commands use the existing configured Codex login and may use model
 quota. The CLI uses the current working directory. Optionally set
-`--codex-model`. Server backend is loopback native HTTP/SSE only; A2A execution
+`--codex-model`. The server rejects explicit local `--model` and
+`--system-prompt` flags when Codex is selected. Server backend is loopback native HTTP/SSE only; A2A execution
 is intentionally rejected for external kinds until A2A cancellation and durable
 external reconciliation are verified. SDK `EngineExecution::cancel` and
 `wait` support cooperative interruption. A terminal event denotes the verified
@@ -104,8 +108,12 @@ Implementation uses the verified 0.179.0 protocol shape (not a guarantee for
 future versions). JSON-RPC is bounded to 8MiB frames and 128 early
 notifications. Larger history snapshots fail closed. Thread/turn mismatches
 are ignored for notifications; mismatched resumed/read threads are errors.
-Tool item completion status is preserved; cancellation can leave an unmatched
-tool call. No fake tool success or model-request iterations. Cumulative token
+Command outputs retain shell text; other observed tool results retain the
+structured provider item as JSON in the canonical result output. A completed
+web search does not require a generic status field. Cancellation can leave
+an unmatched tool call. An explicit interrupt RPC rejection can race a
+terminal notification; protocol, transport and unsolicited-request errors
+instead fail the turn closed. No fake tool success or model-request iterations. Cumulative token
 totals are differenced against the previous verified total; unknown usage
 omits TokenCount rather than pretending zero. New session binding events are
 classified as Session, ignored by conversation projection and carried in the

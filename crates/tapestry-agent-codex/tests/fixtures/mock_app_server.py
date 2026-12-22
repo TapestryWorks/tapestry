@@ -33,13 +33,26 @@ for line in sys.stdin:
    emit({"method":"item/commandExecution/requestApproval","id":100,"params":{}})
    continue
   command={"id":"command-1","type":"commandExecution","command":"cat marker","cwd":".","status":"inProgress"}
-  if prompt in ("first","wait","unclosed"):
+  if prompt in ("first","wait","unclosed","cancel-rejected","cancel-approval","cancel-malformed"):
    event("item/started",turnId=turn,item=command)
-   if prompt=="wait":continue
+   if prompt in ("wait","cancel-rejected"):continue
    if prompt=="unclosed":
     terminal(turn,"completed",[]);active=None;continue
    command.update(status="completed",exitCode=0,aggregatedOutput="marker")
    event("item/completed",turnId=turn,item=command)
+   if prompt in ("cancel-approval","cancel-malformed"):continue
+  extra=[]
+  if prompt=="tools":
+   extra=[
+    {"id":"mcp-ok","type":"mcpToolCall","server":"fixture","tool":"lookup","arguments":{"key":"a"},"status":"completed","result":{"content":[{"type":"text","text":"mcp-result"}]},"error":None},
+    {"id":"mcp-error","type":"mcpToolCall","server":"fixture","tool":"lookup","arguments":{"key":"b"},"status":"failed","result":None,"error":{"message":"lookup-error"}},
+    {"id":"dynamic","type":"dynamicToolCall","tool":"dynamic","arguments":{"x":1},"status":"completed","success":True,"contentItems":[{"type":"inputText","text":"dynamic-result"}]},
+    {"id":"search","type":"webSearch","query":"fixture-query","action":{"type":"search","query":"fixture-query"}},
+    {"id":"search-snapshot","type":"webSearch","query":"snapshot-query"}
+   ]
+   for tool in extra[:-1]:
+    event("item/started",turnId=turn,item=tool)
+    event("item/completed",turnId=turn,item=tool)
   item={"id":"msg-1","type":"agentMessage","text":"marker"}
   event("item/agentMessage/delta",turnId="foreign-turn",itemId="other",delta="WRONG")
   event("item/agentMessage/delta",turnId=turn,itemId="msg-1",delta="mar")
@@ -48,8 +61,19 @@ for line in sys.stdin:
   event("item/completed",turnId=turn,item=item)
   count=len(state["turns"])+1
   event("thread/tokenUsage/updated",turnId=turn,tokenUsage={"total":{"inputTokens":10*count,"cachedInputTokens":2*count,"outputTokens":3*count}})
-  terminal(turn,"completed",[item]);active=None
+  terminal(turn,"completed",extra+[item]);active=None
  elif method=="turn/interrupt":
   assert active and params["turnId"]==active
-  reply(iid,{})
-  terminal(active,"interrupted",[]);active=None
+  if prompt=="cancel-rejected":
+   emit({"id":iid,"error":{"code":-32000,"message":"already finishing"}})
+   terminal(active,"interrupted",[])
+  elif prompt=="cancel-approval":
+   emit({"method":"item/commandExecution/requestApproval","id":100,"params":{}})
+   terminal(active,"completed",[])
+  elif prompt=="cancel-malformed":
+   print("not json",flush=True)
+   terminal(active,"completed",[])
+  else:
+   reply(iid,{})
+   terminal(active,"interrupted",[])
+  active=None

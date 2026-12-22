@@ -185,7 +185,17 @@ impl AgentEngine {
             })?
         };
         if let Some(backend) = &external {
-            if tool_filter != Default::default()
+            // Explicit internal-only overrides must not silently disappear,
+            // even if the chosen value equals the built-in default.
+            let unsupported = |settings: &SessionSettings| {
+                settings.model.is_some()
+                    || settings.max_tool_iterations.is_some()
+                    || settings.include_time_context.is_some()
+            };
+            if unsupported(session_settings)
+                || unsupported(&defaults.settings())
+                || profile.is_some_and(|p| unsupported(&p.settings()))
+                || tool_filter != Default::default()
                 || skill_filter != Default::default()
                 || self.history_recall
                 || self.trace_reporter.is_some()
@@ -197,7 +207,7 @@ impl AgentEngine {
                 || config.agent_name.is_some()
                 || config.model != AgentConfig::default().model
             {
-                return Err(CoreError::InvalidInput("external backend cannot honor internal tool/skill filters, middleware, trace, memory, model/prompt or iteration settings; configure the backend explicitly".into()));
+                return Err(CoreError::InvalidInput("external backend cannot honor internal tool/skill filters, middleware, trace, memory, model/prompt, time context or iteration settings; configure the backend explicitly".into()));
             }
             config.model = backend.model_label().to_owned();
         }
