@@ -85,6 +85,9 @@ def main():
             )
             assert events[-1]["msg"]["type"] == "turn_complete", events[-1]
             print("Native SSE: turn_complete")
+            session = events[-1]["session_id"]
+            native_path = f"/sessions/{session}/events"
+            native_cursor = events[0]["log_position"] - 1
 
             card = request(base, "/.well-known/agent-card.json")
             assert card["supportedInterfaces"][0]["protocolVersion"] == "1.0"
@@ -110,6 +113,15 @@ def main():
                 raise RuntimeError(f"task did not complete: {task}")
 
         with server(binary, directory) as base:
+            replayed = []
+            while True:
+                page = request(base, f"{native_path}?after={native_cursor}&limit=2")
+                replayed.extend(page["events"])
+                native_cursor = page["next_after"]
+                if not page["has_more"]:
+                    break
+            assert replayed == events, replayed
+            print("Native replay after process restart: identical turn events")
             restored = request(base, task_path, headers=A2A)
             assert restored["id"] == task["id"]
             assert restored["contextId"] == task["contextId"]

@@ -20,6 +20,7 @@ Expected output:
 ```text
 Native SSE: turn_complete
 A2A SSE: TASK_STATE_COMPLETED
+Native replay after process restart: identical turn events
 A2A after process restart: Echo: durable demo (same task ID and artifacts)
 ```
 
@@ -79,6 +80,29 @@ server has stopped and you no longer need its data.
   `durable_router` with `require_principal` and trusted authentication
   middleware supplying `A2aTaskPrincipal`. The older embedded in-memory
   routers do not provide durable task recovery.
+
+## Reconnect to a native session
+
+After disconnecting, do not resubmit the same task. Keep the logical session
+ID and last processed log position from native SSE. Retrieve committed events:
+
+```sh
+curl -fsS "$base/sessions/SESSION_ID/events?after=0&limit=100"
+```
+
+The JSON response contains `events` (ascending by log position),
+`next_after`, `head` (the committed position at the start of this page), and
+`has_more`. Default limit is 100, maximum 200. Use `next_after` in the
+next request until caught up; poll the same cursor for later events. A
+caught-up page is empty; a cursor beyond the head returns 400. Session
+configuration events may be present; correlate turn events by turn ID.
+An unknown session (including another principal's or agent's session)
+returns 404. With trusted authentication required, missing principal is
+401. Error messages are sanitized and responses are marked no-store.
+
+The endpoint is read-only and does not restart execution or claim a task
+will recover after a process crash. This first reconnect API is paged
+polling, not a continuous SSE replay endpoint.
 
 ## Task lifecycle policy (development foundation)
 

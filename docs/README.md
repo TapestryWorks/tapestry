@@ -17,3 +17,5 @@ prerequisites and expected results. The [repository README](../README.md) has
 additional configuration recipes for model providers, memory and telemetry.
 
 - [Publishing releases to crates.io](release.md)
+
+- [Roadmap and active P0 work](roadmap.md)
