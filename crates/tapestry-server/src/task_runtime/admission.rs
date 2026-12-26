@@ -63,6 +63,8 @@ pub enum AdmissionResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskStoreError {
     InvalidAdmission,
+    InvalidQuery,
+    IncompatibleDatabase,
     Conflict,
     NotFound,
     StaleRevision,
@@ -74,6 +76,8 @@ impl std::fmt::Display for TaskStoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidAdmission => f.write_str("invalid task admission"),
+            Self::InvalidQuery => f.write_str("invalid task query"),
+            Self::IncompatibleDatabase => f.write_str("incompatible task database"),
             Self::Conflict => f.write_str("task key already has different admission data"),
             Self::NotFound => f.write_str("task not found"),
             Self::StaleRevision => f.write_str("stale task revision"),

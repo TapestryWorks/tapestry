@@ -6,11 +6,13 @@
 //! it. Existing native and A2A routes do not use this contract yet.
 
 mod admission;
+mod sqlite;
 
 pub use admission::{
     AdmissionResult, InMemoryTaskAdmissionStore, TaskAdmission, TaskAdmissionStore,
     TaskFingerprint, TaskKey, TaskRecord, TaskStoreError,
 };
+pub use sqlite::SqliteTaskAdmissionStore;
 use serde::{Deserialize, Serialize};
 
 /// Durable control-plane phase; cancellation intent is deliberately nonterminal.
