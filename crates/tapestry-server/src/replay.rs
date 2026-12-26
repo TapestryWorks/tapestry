@@ -103,10 +103,7 @@ fn native_store(
     Ok(NamespacedEventStore::new(state.store, &namespace))
 }
 
-async fn committed_head(
-    store: &NamespacedEventStore,
-    session: SessionId,
-) -> Result<u64, ApiError> {
+async fn committed_head(store: &NamespacedEventStore, session: SessionId) -> Result<u64, ApiError> {
     store
         .read_before(session, u64::MAX, 1)
         .await
@@ -173,7 +170,10 @@ pub(crate) async fn native_event_stream(
             let mut event = event;
             redact(&mut event);
             let position = event.log_position;
-            match SseEvent::default().id(position.to_string()).json_data(event) {
+            match SseEvent::default()
+                .id(position.to_string())
+                .json_data(event)
+            {
                 Ok(frame) => Some((Ok(frame), Some((store, subscription, position)))),
                 Err(_) => Some((Ok(super::sse_error()), None)),
             }

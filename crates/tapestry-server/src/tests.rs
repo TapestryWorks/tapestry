@@ -1274,7 +1274,11 @@ async fn next_native_sse_event(
                     return event;
                 }
             } else {
-                let chunk = stream.next().await.expect("stream must remain open").unwrap();
+                let chunk = stream
+                    .next()
+                    .await
+                    .expect("stream must remain open")
+                    .unwrap();
                 buffer.push_str(std::str::from_utf8(&chunk).unwrap());
             }
         }
@@ -1298,7 +1302,9 @@ async fn native_sse_stream_replays_then_follows_and_reconnects_without_dispatch(
     let first_task = TurnId::new();
     let second_task = TurnId::new();
     let as_alice = |mut request: Request<Body>| {
-        request.extensions_mut().insert(NativeSessionPrincipal("alice".into()));
+        request
+            .extensions_mut()
+            .insert(NativeSessionPrincipal("alice".into()));
         request
     };
     let response = app
@@ -1310,10 +1316,15 @@ async fn native_sse_stream_replays_then_follows_and_reconnects_without_dispatch(
         .map(|data| serde_json::from_str(data).unwrap())
         .collect();
     let path = format!("/sessions/{session}/events/stream?after=0");
-    for (principal, status) in [(None, StatusCode::UNAUTHORIZED), (Some("bob"), StatusCode::NOT_FOUND)] {
+    for (principal, status) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some("bob"), StatusCode::NOT_FOUND),
+    ] {
         let mut request = Request::get(&path).body(Body::empty()).unwrap();
         if let Some(owner) = principal {
-            request.extensions_mut().insert(NativeSessionPrincipal(owner.into()));
+            request
+                .extensions_mut()
+                .insert(NativeSessionPrincipal(owner.into()));
         }
         assert_eq!(app.clone().oneshot(request).await.unwrap().status(), status);
     }
@@ -1332,11 +1343,17 @@ async fn native_sse_stream_replays_then_follows_and_reconnects_without_dispatch(
     let response = app.clone().oneshot(as_alice(request)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/event-stream");
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/event-stream"
+    );
     let mut stream = response.into_body().into_data_stream();
     let mut buffer = String::new();
     for event in &first {
-        assert_eq!(next_native_sse_event(&mut stream, &mut buffer).await, *event);
+        assert_eq!(
+            next_native_sse_event(&mut stream, &mut buffer).await,
+            *event
+        );
     }
 
     let response = app
