@@ -1,13 +1,18 @@
 //! Persistent task control-plane records; does not authorize or dispatch work.
 
-use std::{fs::OpenOptions, path::Path, sync::{Arc, Mutex}, time::Duration};
+use std::{
+    fs::OpenOptions,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use super::{
-    AdmissionResult, TaskAdmission, TaskAdmissionStore, TaskKey, TaskPhase, TaskRecord,
-    TaskSignal, TaskStoreError,
+    AdmissionResult, TaskAdmission, TaskAdmissionStore, TaskKey, TaskPhase, TaskRecord, TaskSignal,
+    TaskStoreError,
 };
 
 const SCHEMA_VERSION: i64 = 1;
@@ -53,8 +58,12 @@ impl SqliteTaskAdmissionStore {
                 return Err(TaskStoreError::Unavailable);
             }
             let mut connection = Connection::open(canonical).map_err(unavailable)?;
-            connection.busy_timeout(Duration::from_secs(5)).map_err(unavailable)?;
-            connection.execute_batch("PRAGMA synchronous=FULL;").map_err(unavailable)?;
+            connection
+                .busy_timeout(Duration::from_secs(5))
+                .map_err(unavailable)?;
+            connection
+                .execute_batch("PRAGMA synchronous=FULL;")
+                .map_err(unavailable)?;
             initialize(&mut connection, &generation)?;
             Ok(Self {
                 connection: Arc::new(Mutex::new(connection)),
@@ -230,12 +239,19 @@ fn decode(admission: String, phase: String, revision: i64) -> Result<TaskRecord,
     })
 }
 
-fn read_record(connection: &Connection, key: &TaskKey) -> Result<Option<TaskRecord>, TaskStoreError> {
+fn read_record(
+    connection: &Connection,
+    key: &TaskKey,
+) -> Result<Option<TaskRecord>, TaskStoreError> {
     let row = connection
         .query_row(
             "SELECT admission, phase, revision FROM runtime_tasks
              WHERE namespace=?1 AND session_id=?2 AND turn_id=?3",
-            params![key.namespace, key.session_id.to_string(), key.turn_id.to_string()],
+            params![
+                key.namespace,
+                key.session_id.to_string(),
+                key.turn_id.to_string()
+            ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
@@ -294,7 +310,8 @@ impl TaskAdmissionStore for SqliteTaskAdmissionStore {
 
     async fn get(&self, key: &TaskKey) -> Result<Option<TaskRecord>, TaskStoreError> {
         let key = key.clone();
-        self.run(move |connection| read_record(connection, &key)).await
+        self.run(move |connection| read_record(connection, &key))
+            .await
     }
 
     async fn transition(
@@ -370,36 +387,63 @@ mod tests {
     async fn two_connections_admit_once_and_reopen_preserves_cancel_intent() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("tasks.db");
-        let first = SqliteTaskAdmissionStore::open(&path, "events-a").await.unwrap();
-        let second = SqliteTaskAdmissionStore::open(&path, "events-a").await.unwrap();
+        let first = SqliteTaskAdmissionStore::open(&path, "events-a")
+            .await
+            .unwrap();
+        let second = SqliteTaskAdmissionStore::open(&path, "events-a")
+            .await
+            .unwrap();
         let request = admission("alice");
         let (a, b) = tokio::join!(first.admit(request.clone()), second.admit(request.clone()));
         let outcomes = [a.unwrap(), b.unwrap()];
         assert_eq!(
-            outcomes.iter().filter(|r| matches!(r, AdmissionResult::Created(_))).count(),
+            outcomes
+                .iter()
+                .filter(|r| matches!(r, AdmissionResult::Created(_)))
+                .count(),
             1
         );
         let mut changed = request.clone();
         changed.config_revision = "v2".into();
         assert_eq!(second.admit(changed).await, Err(TaskStoreError::Conflict));
-        first.transition(&request.key, 0, TaskSignal::Started).await.unwrap();
-        let pending = second.transition(&request.key, 1, TaskSignal::RequestCancel).await.unwrap();
+        first
+            .transition(&request.key, 0, TaskSignal::Started)
+            .await
+            .unwrap();
+        let pending = second
+            .transition(&request.key, 1, TaskSignal::RequestCancel)
+            .await
+            .unwrap();
         assert_eq!(pending.phase, TaskPhase::CancelRequested);
         assert_eq!(
-            first.transition(&request.key, 1, TaskSignal::ConfirmCanceled).await,
+            first
+                .transition(&request.key, 1, TaskSignal::ConfirmCanceled)
+                .await,
             Err(TaskStoreError::StaleRevision)
         );
         drop(first);
         drop(second);
-        let reopened = SqliteTaskAdmissionStore::open(&path, "events-a").await.unwrap();
-        assert_eq!(reopened.get(&request.key).await.unwrap(), Some(pending.clone()));
-        assert_eq!(reopened.admit(request.clone()).await.unwrap(), AdmissionResult::Existing(pending));
+        let reopened = SqliteTaskAdmissionStore::open(&path, "events-a")
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.get(&request.key).await.unwrap(),
+            Some(pending.clone())
+        );
+        assert_eq!(
+            reopened.admit(request.clone()).await.unwrap(),
+            AdmissionResult::Existing(pending)
+        );
         let uncertain = reopened
             .transition(&request.key, 2, TaskSignal::RequireReconciliation)
             .await
             .unwrap();
         assert_eq!(uncertain.phase, TaskPhase::ReconciliationRequired);
-        assert!(reopened.unfinished("alice", None, 10).await.unwrap().is_empty());
+        assert!(reopened
+            .unfinished("alice", None, 10)
+            .await
+            .unwrap()
+            .is_empty());
         assert!(matches!(
             SqliteTaskAdmissionStore::open(&path, "events-b").await,
             Err(TaskStoreError::IncompatibleDatabase)
@@ -423,12 +467,17 @@ mod tests {
         store.admit(other.clone()).await.unwrap();
         let finished = admission("alice");
         store.admit(finished.clone()).await.unwrap();
-        store.transition(&finished.key, 0, TaskSignal::ConfirmFailed).await.unwrap();
+        store
+            .transition(&finished.key, 0, TaskSignal::ConfirmFailed)
+            .await
+            .unwrap();
         let mut actual = Vec::new();
         let mut cursor = None;
         loop {
             let page = store.unfinished("alice", cursor.as_ref(), 1).await.unwrap();
-            let Some(record) = page.into_iter().next() else { break };
+            let Some(record) = page.into_iter().next() else {
+                break;
+            };
             let key = record.admission.key;
             actual.push(key.clone());
             cursor = Some(key);
@@ -438,8 +487,14 @@ mod tests {
             store.unfinished("alice", Some(&other.key), 1).await,
             Err(TaskStoreError::InvalidQuery)
         );
-        assert_eq!(store.unfinished("alice", None, 0).await, Err(TaskStoreError::InvalidQuery));
-        assert_eq!(store.unfinished("alice", None, 201).await, Err(TaskStoreError::InvalidQuery));
+        assert_eq!(
+            store.unfinished("alice", None, 0).await,
+            Err(TaskStoreError::InvalidQuery)
+        );
+        assert_eq!(
+            store.unfinished("alice", None, 201).await,
+            Err(TaskStoreError::InvalidQuery)
+        );
     }
 
     #[tokio::test]
@@ -447,16 +502,22 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("legacy.db");
         let connection = Connection::open(&path).unwrap();
-        connection.execute_batch("CREATE TABLE legacy(value TEXT); INSERT INTO legacy VALUES ('kept');").unwrap();
+        connection
+            .execute_batch("CREATE TABLE legacy(value TEXT); INSERT INTO legacy VALUES ('kept');")
+            .unwrap();
         drop(connection);
         assert!(matches!(
             SqliteTaskAdmissionStore::open(&path, "events").await,
             Err(TaskStoreError::IncompatibleDatabase)
         ));
         let connection = Connection::open(&path).unwrap();
-        let value: String = connection.query_row("SELECT value FROM legacy", [], |r| r.get(0)).unwrap();
+        let value: String = connection
+            .query_row("SELECT value FROM legacy", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(value, "kept");
-        let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(version, 0);
     }
 }

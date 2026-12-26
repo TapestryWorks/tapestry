@@ -12,8 +12,8 @@ pub use admission::{
     AdmissionResult, InMemoryTaskAdmissionStore, TaskAdmission, TaskAdmissionStore,
     TaskFingerprint, TaskKey, TaskRecord, TaskStoreError,
 };
-pub use sqlite::SqliteTaskAdmissionStore;
 use serde::{Deserialize, Serialize};
+pub use sqlite::SqliteTaskAdmissionStore;
 
 /// Durable control-plane phase; cancellation intent is deliberately nonterminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

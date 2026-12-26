@@ -2,8 +2,8 @@
 
 use tapestry_protocol::{SessionId, TurnId};
 use tapestry_server::{
-    AdmissionResult, SqliteTaskAdmissionStore, TaskAdmission, TaskAdmissionStore,
-    TaskFingerprint, TaskKey, TaskPhase, TaskSignal,
+    AdmissionResult, SqliteTaskAdmissionStore, TaskAdmission, TaskAdmissionStore, TaskFingerprint,
+    TaskKey, TaskPhase, TaskSignal,
 };
 
 #[tokio::main]
@@ -20,8 +20,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config_revision: "demo-v1".into(),
     };
     let store = SqliteTaskAdmissionStore::open(&path, "demo-events-generation").await?;
-    assert!(matches!(store.admit(request.clone()).await?, AdmissionResult::Created(_)));
-    let running = store.transition(&request.key, 0, TaskSignal::Started).await?;
+    assert!(matches!(
+        store.admit(request.clone()).await?,
+        AdmissionResult::Created(_)
+    ));
+    let running = store
+        .transition(&request.key, 0, TaskSignal::Started)
+        .await?;
     let pending = store
         .transition(&request.key, running.revision, TaskSignal::RequestCancel)
         .await?;
@@ -34,11 +39,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let candidates = store.unfinished(&request.key.namespace, None, 10).await?;
     assert_eq!(candidates, vec![pending.clone()]);
-    println!("reopened task: {:?}; duplicate admission did not create a task", pending.phase);
+    println!(
+        "reopened task: {:?}; duplicate admission did not create a task",
+        pending.phase
+    );
     let closed = store
-        .transition(&request.key, pending.revision, TaskSignal::RequireReconciliation)
+        .transition(
+            &request.key,
+            pending.revision,
+            TaskSignal::RequireReconciliation,
+        )
         .await?;
     assert_eq!(closed.phase, TaskPhase::ReconciliationRequired);
-    println!("unknown outcome: {:?}; not automatically dispatched", closed.phase);
+    println!(
+        "unknown outcome: {:?}; not automatically dispatched",
+        closed.phase
+    );
     Ok(())
 }
