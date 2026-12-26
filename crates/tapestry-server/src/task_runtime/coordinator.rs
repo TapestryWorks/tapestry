@@ -7,8 +7,8 @@ use tapestry_protocol::{EventMsg, SessionSettings};
 use tokio::{sync::Mutex, task::AbortHandle};
 
 use super::{
-    AdmissionResult, TaskAdmission, TaskAdmissionStore, TaskFingerprint, TaskKey,
-    TaskRecord, TaskSignal, TaskStoreError,
+    AdmissionResult, TaskAdmission, TaskAdmissionStore, TaskFingerprint, TaskKey, TaskRecord,
+    TaskSignal, TaskStoreError,
 };
 
 /// Trusted request, not a wire type. The namespace and non-secret deployment
@@ -27,9 +27,10 @@ impl CoordinatedTaskRequest {
         if self.content.trim().is_empty()
             || self.key.namespace.trim().is_empty()
             || self.config_revision.trim().is_empty()
-            || self.name.as_ref().is_some_and(|name| {
-                name.trim().is_empty() || name.contains(['\r', '\n'])
-            })
+            || self
+                .name
+                .as_ref()
+                .is_some_and(|name| name.trim().is_empty() || name.contains(['\r', '\n']))
         {
             return Err(TaskStoreError::InvalidAdmission);
         }
@@ -344,7 +345,10 @@ mod tests {
         );
         let mut changed = request(key.clone(), "hello");
         changed.config_revision = "test-v2".into();
-        assert_eq!(coordinator.start(changed).await, Err(TaskStoreError::Conflict));
+        assert_eq!(
+            coordinator.start(changed).await,
+            Err(TaskStoreError::Conflict)
+        );
         assert_eq!(
             coordinator.reconcile_inactive(&key).await,
             Err(TaskStoreError::InvalidQuery)
@@ -357,7 +361,10 @@ mod tests {
         assert_eq!(outcome.phase, TaskPhase::ReconciliationRequired);
         assert_eq!(coordinator.cancel(&key).await.unwrap(), outcome);
         assert_eq!(
-            coordinator.start(request(key.clone(), "hello")).await.unwrap(),
+            coordinator
+                .start(request(key.clone(), "hello"))
+                .await
+                .unwrap(),
             outcome
         );
         assert_eq!(model.calls.load(Ordering::SeqCst), 1);
@@ -368,21 +375,44 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("tasks.db");
         let events = Arc::new(InMemoryEventStore::new());
-        let engine = AgentEngine::builder(Arc::new(MockLlm)).build().await.unwrap();
-        let store = Arc::new(SqliteTaskAdmissionStore::open(&path, "test-events").await.unwrap());
+        let engine = AgentEngine::builder(Arc::new(MockLlm))
+            .build()
+            .await
+            .unwrap();
+        let store = Arc::new(
+            SqliteTaskAdmissionStore::open(&path, "test-events")
+                .await
+                .unwrap(),
+        );
         let coordinator = TaskCoordinator::new(engine.clone(), store, events.clone());
         let key = key();
-        coordinator.start(request(key.clone(), "hello")).await.unwrap();
+        coordinator
+            .start(request(key.clone(), "hello"))
+            .await
+            .unwrap();
         let outcome = terminal(&coordinator, &key).await;
         assert_eq!(outcome.phase, TaskPhase::Completed);
         let log = NamespacedEventStore::new(events.clone(), &key.namespace);
         let count = log.read_after(key.session_id, 0).await.unwrap().len();
         assert!(count > 0);
         drop(coordinator);
-        let store = Arc::new(SqliteTaskAdmissionStore::open(&path, "test-events").await.unwrap());
+        let store = Arc::new(
+            SqliteTaskAdmissionStore::open(&path, "test-events")
+                .await
+                .unwrap(),
+        );
         let coordinator = TaskCoordinator::new(engine, store, events);
-        assert_eq!(coordinator.start(request(key.clone(), "hello")).await.unwrap(), outcome);
-        assert_eq!(log.read_after(key.session_id, 0).await.unwrap().len(), count);
+        assert_eq!(
+            coordinator
+                .start(request(key.clone(), "hello"))
+                .await
+                .unwrap(),
+            outcome
+        );
+        assert_eq!(
+            log.read_after(key.session_id, 0).await.unwrap().len(),
+            count
+        );
         let mut other = key;
         other.namespace = "test/bob".into();
         assert_eq!(coordinator.status(&other).await.unwrap(), None);
@@ -390,7 +420,10 @@ mod tests {
 
     #[tokio::test]
     async fn existing_session_lease_blocks_dispatch() {
-        let engine = AgentEngine::builder(Arc::new(MockLlm)).build().await.unwrap();
+        let engine = AgentEngine::builder(Arc::new(MockLlm))
+            .build()
+            .await
+            .unwrap();
         let events = Arc::new(InMemoryEventStore::new());
         let key = key();
         let log = NamespacedEventStore::new(events.clone(), &key.namespace);
@@ -400,23 +433,42 @@ mod tests {
             Arc::new(InMemoryTaskAdmissionStore::default()),
             events,
         );
-        let record = coordinator.start(request(key.clone(), "hello")).await.unwrap();
+        let record = coordinator
+            .start(request(key.clone(), "hello"))
+            .await
+            .unwrap();
         assert_eq!(record.phase, TaskPhase::ReconciliationRequired);
         drop(lease);
-        assert_eq!(coordinator.start(request(key.clone(), "hello")).await.unwrap(), record);
+        assert_eq!(
+            coordinator
+                .start(request(key.clone(), "hello"))
+                .await
+                .unwrap(),
+            record
+        );
         assert!(log.read_after(key.session_id, 0).await.unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn orphaned_admission_is_quarantined_without_execution() {
-        let engine = AgentEngine::builder(Arc::new(MockLlm)).build().await.unwrap();
+        let engine = AgentEngine::builder(Arc::new(MockLlm))
+            .build()
+            .await
+            .unwrap();
         let store = Arc::new(InMemoryTaskAdmissionStore::default());
         let events = Arc::new(InMemoryEventStore::new());
         let key = key();
-        store.admit(request(key.clone(), "hello").admission().unwrap()).await.unwrap();
+        store
+            .admit(request(key.clone(), "hello").admission().unwrap())
+            .await
+            .unwrap();
         let coordinator = TaskCoordinator::new(engine, store, events.clone());
         assert_eq!(
-            coordinator.start(request(key.clone(), "hello")).await.unwrap().phase,
+            coordinator
+                .start(request(key.clone(), "hello"))
+                .await
+                .unwrap()
+                .phase,
             TaskPhase::Admitted
         );
         assert_eq!(

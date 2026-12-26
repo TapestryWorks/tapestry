@@ -47,6 +47,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await??;
     assert_eq!(outcome.phase, TaskPhase::Completed);
     assert_eq!(coordinator.start(request()).await?, outcome);
-    println!("completed once; identical retry observes {:?}", outcome.phase);
+    println!(
+        "completed once; identical retry observes {:?}",
+        outcome.phase
+    );
     Ok(())
 }
