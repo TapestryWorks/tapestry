@@ -157,7 +157,7 @@ fn initialize(connection: &mut Connection, generation: &str) -> Result<(), TaskS
     if version == 0 {
         let objects: i64 = transaction
             .query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+                "SELECT count(*) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
                 [],
                 |row| row.get(0),
             )
@@ -503,7 +503,7 @@ mod tests {
         let path = directory.path().join("legacy.db");
         let connection = Connection::open(&path).unwrap();
         connection
-            .execute_batch("CREATE TABLE legacy(value TEXT); INSERT INTO legacy VALUES ('kept');")
+            .execute_batch("CREATE TABLE sqlitex(value TEXT); INSERT INTO sqlitex VALUES ('kept');")
             .unwrap();
         drop(connection);
         assert!(matches!(
@@ -512,7 +512,7 @@ mod tests {
         ));
         let connection = Connection::open(&path).unwrap();
         let value: String = connection
-            .query_row("SELECT value FROM legacy", [], |r| r.get(0))
+            .query_row("SELECT value FROM sqlitex", [], |r| r.get(0))
             .unwrap();
         assert_eq!(value, "kept");
         let version: i64 = connection
