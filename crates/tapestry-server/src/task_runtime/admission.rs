@@ -229,7 +229,10 @@ mod tests {
         let admission = admission();
         let key = admission.key.clone();
         store.admit(admission.clone()).await.unwrap();
-        let started = store.transition(&key, 0, TaskSignal::Started).await.unwrap();
+        let started = store
+            .transition(&key, 0, TaskSignal::Started)
+            .await
+            .unwrap();
         assert_eq!(started.revision, 1);
         let cancel = store
             .transition(&key, 1, TaskSignal::RequestCancel)

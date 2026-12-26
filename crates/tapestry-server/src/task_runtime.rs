@@ -8,8 +8,8 @@
 mod admission;
 
 pub use admission::{
-    AdmissionResult, InMemoryTaskAdmissionStore, TaskAdmission, TaskAdmissionStore, TaskFingerprint,
-    TaskKey, TaskRecord, TaskStoreError,
+    AdmissionResult, InMemoryTaskAdmissionStore, TaskAdmission, TaskAdmissionStore,
+    TaskFingerprint, TaskKey, TaskRecord, TaskStoreError,
 };
 use serde::{Deserialize, Serialize};
 
