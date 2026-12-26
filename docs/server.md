@@ -103,3 +103,24 @@ returns 404. With trusted authentication required, missing principal is
 The endpoint is read-only and does not restart execution or claim a task
 will recover after a process crash. This first reconnect API is paged
 polling, not a continuous SSE replay endpoint.
+
+## Task lifecycle policy (development foundation)
+
+The protocol-neutral lifecycle transition policy is available as
+`tapestry_server::TaskPhase` and `TaskSignal`. It is a pure rule, not a
+persistent task manager. Existing native and A2A execution routes retain their
+current behavior. The coordinator must verify evidence and persist transitions
+before exposing them.
+
+```sh
+cargo run -p tapestry-server --example task_lifecycle
+```
+
+Expected: cancel requested; verified completion wins (Completed); unknown
+effect requires reconciliation and cannot be restarted (ReconciliationRequired).
+
+The same example exercises the async `TaskAdmissionStore` port and its in-memory
+reference implementation: only one Created result for a scoped key, identical
+retries return Existing, and stale lifecycle revisions are rejected. The
+caller supplies deterministic canonical non-secret request bytes and a
+configuration revision. The store is not durable and does not dispatch work.

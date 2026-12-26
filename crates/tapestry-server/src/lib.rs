@@ -3,6 +3,7 @@
 mod a2a;
 mod replay;
 mod task_db;
+pub mod task_runtime;
 mod tasks;
 mod turn;
 
@@ -25,6 +26,12 @@ use serde_json::json;
 use tapestry_core::{AgentEngine, EventStore, InMemoryEventStore};
 use tapestry_protocol::{Command, SessionId, SessionSettings, TurnId};
 use url::Url;
+
+pub use task_runtime::{
+    AdmissionResult, InMemoryTaskAdmissionStore, TaskAdmission, TaskAdmissionStore,
+    TaskFingerprint, TaskKey, TaskPhase, TaskRecord, TaskSignal, TaskStoreError,
+    TaskTransitionError,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Protocol {
