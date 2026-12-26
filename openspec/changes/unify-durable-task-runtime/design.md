@@ -47,3 +47,20 @@ Publishing task state and committing a tool effect across arbitrary providers is
 ### Dedicated admission store increment
 
 SQLite schema v1 is a separate file with generation identity and scoped immutable admission rows, phase and revision. Immediate transactions serialize admission and CAS across connections; FULL synchronization and blocking workers avoid blocking the async scheduler. Unrelated schemas and mismatched generations fail closed. Bounded unfinished scans are candidates only; neither a row nor an empty journal authorizes resume. Existing A2A TaskDb files and execution routes remain unchanged until a separately reviewed migration and coordinator are integrated.
+
+### Opt-in coordinator increment
+
+The single-owner SDK coordinator detaches the admission/dispatch operation
+from the caller, serializes startup and cancel intent against its active handle
+registry, claims Running with CAS before entering AgentEngine and only starts
+new admissions. Running is a dispatch claim, not proof of a running worker.
+It accepts internal engine loops only; completion is checked independently
+of the event subscription, then matched by session, turn and submission in
+the committed log. Successful cleanup and TurnComplete are necessary for
+Completed. All uncertain failures and aborts are quarantined. The operator
+can quarantine an inactive task under the session lease, never re-execute it.
+The request fingerprint includes the supplied settings, selected profile,
+content, name and revision; revision stability is the trusted host's duty
+until resolved resource snapshot persistence is implemented. Terminal witness
+positions, automatic restart reconciliation, legacy adapter integration and
+multi-owner coordination remain out of scope for this increment.

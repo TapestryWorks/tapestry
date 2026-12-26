@@ -153,3 +153,36 @@ cargo run -p tapestry-server --example sqlite_task_admission
 Expected: the reopened task remains CancelRequested, an identical retry
 returns the existing record, and a deliberately unknown outcome moves to
 ReconciliationRequired without executing anything.
+
+## Opt-in task coordinator (SDK foundation)
+
+A trusted host can share one `Arc<TaskCoordinator>` over an AgentEngine and
+one admission/event-store pair. `CoordinatedTaskRequest` hashes the fixed
+request fields (content, name, profile, settings and deployment revision);
+never put credentials in those fields. The caller must supply trusted scope
+and revision, and keep the engine configuration stable for this deployment.
+This is request compatibility, not yet an atomically persisted resolved
+resource snapshot. The engine retains its existing session lease and loop.
+
+`start` claims Running before dispatch, so it means dispatch claimed, not
+proof the worker is active. Identical retries only observe the existing row.
+The caller can drop its future without aborting the admitted execution.
+`status` reads the row; `cancel` persists intent before signaling the engine.
+Only committed matching TurnComplete with successful cleanup yields Completed.
+Aborts, errors, failed starts and missing/ambiguous events require
+reconciliation, not synthetic cancellation or automatic retry.
+`reconcile_inactive` quarantines an inactive row under the session lease;
+call it only during startup or operator reconciliation by the sole owner.
+It does not verify old event witnesses or redispatch work.
+
+Use a single coordinator per database pair, bind store generation explicitly,
+and do not share ownership across processes. The legacy /msg and A2A routes
+are unchanged; external execution, resolved config pinning, verified restart
+recovery, durable terminal witness positions and migration remain future work.
+
+```sh
+cargo run -p tapestry-server --example task_coordinator
+```
+
+Expected: a mock engine turn completes once with SQLite events and admission;
+a duplicate returns the same Completed record without dispatching work.

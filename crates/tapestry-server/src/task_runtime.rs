@@ -1,17 +1,18 @@
-//! Protocol-neutral lifecycle policy for a future durable task coordinator.
+//! Protocol-neutral lifecycle and opt-in task coordination.
 //!
-//! This is a pure transition contract, not a worker, persistence layer or
-//! authorization boundary. A coordinator must verify event and cleanup
-//! evidence and persist the accepted transition atomically before publishing
-//! it. Existing native and A2A routes do not use this contract yet.
+//! The pure transition policy is backed by admission stores and an opt-in,
+//! single-owner coordinator. It is not an authorization boundary. Existing
+//! native and A2A routes do not use this coordinator yet.
 
 mod admission;
+mod coordinator;
 mod sqlite;
 
 pub use admission::{
     AdmissionResult, InMemoryTaskAdmissionStore, TaskAdmission, TaskAdmissionStore,
     TaskFingerprint, TaskKey, TaskRecord, TaskStoreError,
 };
+pub use coordinator::{CoordinatedTaskRequest, TaskCoordinator};
 use serde::{Deserialize, Serialize};
 pub use sqlite::SqliteTaskAdmissionStore;
 

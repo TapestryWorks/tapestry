@@ -33,6 +33,12 @@ This is a prioritized plan, not a release promise. Issues track progress; a feat
 | 5 | Deterministic replay | [#29](https://github.com/TapestryWorks/tapestry/issues/29) | Offline trajectory and fixture replay with no real tool side effects, deterministic projections and restart/failure coverage. |
 | 6 | Agent evaluation | [#28](https://github.com/TapestryWorks/tapestry/issues/28) | Dataset and evaluator interfaces, deterministic metrics, baseline comparison and machine-readable reports. |
 
+Progress: native replay/reconnect (#25) completed in #31/#34. Task runtime
+lifecycle and SQLite admission foundations merged in #32/#33; macOS checks
+also passed on those increments. The coordinator remains staged work under
+#27; do not count the whole runtime as complete until adapter integration,
+resolved snapshots and restart reconciliation pass their gates.
+
 Dependencies: runtime contracts before parallel/async writes; read-only replay can be delivered independently; deterministic replay before evaluation. Existing APIs stay compatible unless an explicit breaking change is reviewed. Checkpoints may only resume verified boundaries; unknown effects require reconciliation, not blind retries. Avoid cross-process execution claims without a proven distributed lease.
 
 ## v0.3.0 — Context and Memory (P1)

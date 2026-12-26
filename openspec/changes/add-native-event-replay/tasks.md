@@ -5,4 +5,4 @@
 - [x] Verify paging formatting, strict Clippy, workspace tests and HTTP example in CI (#31).
 - [x] Implement live SSE catch-up/follow with event IDs and Last-Event-ID.
 - [x] Add reconnect, namespace isolation, live append regression and restart example.
-- [ ] Verify live stream changes in required CI; close #25 after review.
+- [x] Verify live stream changes in required CI (#34); close #25 after review.
