@@ -8,7 +8,8 @@
 - [x] Implement in-memory store and deterministic concurrency/state-machine tests.
 - [ ] Wire trusted resolved request canonicalization and durable lifecycle persistence.
 - [ ] Adapt A2A coordinator without changing wire behavior; add parity tests.
-- [ ] Add SQLite versioned migration, admission CAS and witness/recovery tests.
+- [x] Add dedicated SQLite schema v1 admission/CAS, generation binding, bounded unfinished scan and reopen tests.
+- [ ] Add existing A2A migration and event witness/recovery tests.
 - [ ] Add native durable task admission/status/cancel/subscription; leave legacy POST /msg compatible.
 - [ ] Implement confirmed cancellation and reconciliation; verify completion races and uncertain external outcomes.
 - [x] Add offline lifecycle policy example and docs.

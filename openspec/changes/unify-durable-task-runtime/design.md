@@ -43,3 +43,7 @@ Proposed states: Admitted, Running, CancelRequested, Completed, Failed, Canceled
 ## Trade-offs
 
 Publishing task state and committing a tool effect across arbitrary providers is not atomic. Conservative reconciliation may leave a task requiring operator attention; this is preferable to automatic duplicate side effects. Use snapshots only after deterministic event-projection equivalence is proven. Existing public core API should remain source-compatible where possible; any breaking change requires separate review.
+
+### Dedicated admission store increment
+
+SQLite schema v1 is a separate file with generation identity and scoped immutable admission rows, phase and revision. Immediate transactions serialize admission and CAS across connections; FULL synchronization and blocking workers avoid blocking the async scheduler. Unrelated schemas and mismatched generations fail closed. Bounded unfinished scans are candidates only; neither a row nor an empty journal authorizes resume. Existing A2A TaskDb files and execution routes remain unchanged until a separately reviewed migration and coordinator are integrated.

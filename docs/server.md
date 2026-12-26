@@ -132,3 +132,24 @@ reference implementation: only one Created result for a scoped key, identical
 retries return Existing, and stale lifecycle revisions are rejected. The
 caller supplies deterministic canonical non-secret request bytes and a
 configuration revision. The store is not durable and does not dispatch work.
+
+## Dedicated SQLite admission store (development foundation)
+
+`SqliteTaskAdmissionStore::open(path, event_generation)` offers the same
+atomic admission and revision CAS interface as the in-memory store. Open a
+**separate** database file; use an actual stable event-store generation from
+the trusted coordinator, not an arbitrary default. Schema version 1 binds the
+file to that generation and refuses unrelated databases. It does not migrate
+the existing A2A TaskDb, verify event witnesses, dispatch work or resume
+tasks. `unfinished(namespace, after, limit)` pages recovery candidates only;
+a coordinator must validate evidence before acting. Cancel intent and existing
+admissions survive reopen. A lost acknowledgement is not permission to dispatch
+again: an identical retry returns Existing.
+
+```sh
+cargo run -p tapestry-server --example sqlite_task_admission
+```
+
+Expected: the reopened task remains CancelRequested, an identical retry
+returns the existing record, and a deliberately unknown outcome moves to
+ReconciliationRequired without executing anything.

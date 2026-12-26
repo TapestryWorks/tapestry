@@ -32,6 +32,9 @@ jobs:
       - name: Task lifecycle example
         run: cargo run -p tapestry-server --example task_lifecycle
 
+      - name: SQLite task admission example
+        run: cargo run -p tapestry-server --example sqlite_task_admission
+
       - name: Test
         run: cargo test --workspace
 

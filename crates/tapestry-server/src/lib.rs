@@ -28,9 +28,9 @@ use tapestry_protocol::{Command, SessionId, SessionSettings, TurnId};
 use url::Url;
 
 pub use task_runtime::{
-    AdmissionResult, InMemoryTaskAdmissionStore, TaskAdmission, TaskAdmissionStore,
-    TaskFingerprint, TaskKey, TaskPhase, TaskRecord, TaskSignal, TaskStoreError,
-    TaskTransitionError,
+    AdmissionResult, InMemoryTaskAdmissionStore, SqliteTaskAdmissionStore, TaskAdmission,
+    TaskAdmissionStore, TaskFingerprint, TaskKey, TaskPhase, TaskRecord, TaskSignal,
+    TaskStoreError, TaskTransitionError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
