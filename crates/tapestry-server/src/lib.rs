@@ -1,6 +1,7 @@
 //! HTTP entry points for a Tapestry agent.
 
 mod a2a;
+mod replay;
 mod task_db;
 mod tasks;
 mod turn;
@@ -142,7 +143,9 @@ pub async fn durable_router(
 fn build_router(state: ServerState) -> Router {
     let mut app = Router::new().route("/healthz", get(|| async { Json(json!({"status": "ok"})) }));
     if state.config.protocols.contains(&Protocol::Msg) {
-        app = app.route("/msg", post(native_msg));
+        app = app
+            .route("/msg", post(native_msg))
+            .route("/sessions/{session_id}/events", get(replay::native_events));
     }
     if state.config.protocols.contains(&Protocol::A2a) {
         app = app.merge(a2a::routes());
