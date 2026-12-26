@@ -1254,3 +1254,122 @@ async fn native_event_replay_redacts_failures_and_requires_msg_protocol() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
+async fn next_native_sse_event(
+    stream: &mut (impl futures_util::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Unpin),
+    buffer: &mut String,
+) -> Event {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(end) = buffer.find("\n\n") {
+                let frame = buffer[..end].to_owned();
+                buffer.drain(..end + 2);
+                if let Some(data) = frame.lines().find_map(|line| line.strip_prefix("data: ")) {
+                    let event: Event = serde_json::from_str(data).unwrap();
+                    let id = frame
+                        .lines()
+                        .find_map(|line| line.strip_prefix("id: "))
+                        .unwrap();
+                    assert_eq!(id.parse::<u64>().unwrap(), event.log_position);
+                    return event;
+                }
+            } else {
+                let chunk = stream.next().await.expect("stream must remain open").unwrap();
+                buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+            }
+        }
+    })
+    .await
+    .expect("event stream must make progress")
+}
+
+#[tokio::test]
+async fn native_sse_stream_replays_then_follows_and_reconnects_without_dispatch() {
+    let model = Arc::new(RecordingModel::default());
+    let engine = AgentEngine::builder(model.clone()).build().await.unwrap();
+    let app = router_with_agent_store(
+        native_config(),
+        engine,
+        Arc::new(InMemoryEventStore::new()),
+        "agent",
+        true,
+    );
+    let session = SessionId::new();
+    let first_task = TurnId::new();
+    let second_task = TurnId::new();
+    let as_alice = |mut request: Request<Body>| {
+        request.extensions_mut().insert(NativeSessionPrincipal("alice".into()));
+        request
+    };
+    let response = app
+        .clone()
+        .oneshot(as_alice(native_request(session, first_task)))
+        .await
+        .unwrap();
+    let first: Vec<Event> = sse_data(&body(response).await)
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+    let path = format!("/sessions/{session}/events/stream?after=0");
+    for (principal, status) in [(None, StatusCode::UNAUTHORIZED), (Some("bob"), StatusCode::NOT_FOUND)] {
+        let mut request = Request::get(&path).body(Body::empty()).unwrap();
+        if let Some(owner) = principal {
+            request.extensions_mut().insert(NativeSessionPrincipal(owner.into()));
+        }
+        assert_eq!(app.clone().oneshot(request).await.unwrap().status(), status);
+    }
+    for cursor in ["invalid", "999999"] {
+        let request = Request::get(&path)
+            .header("last-event-id", cursor)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(as_alice(request)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let request = Request::get(&path)
+        .header("last-event-id", (first[0].log_position - 1).to_string())
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(as_alice(request)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/event-stream");
+    let mut stream = response.into_body().into_data_stream();
+    let mut buffer = String::new();
+    for event in &first {
+        assert_eq!(next_native_sse_event(&mut stream, &mut buffer).await, *event);
+    }
+
+    let response = app
+        .clone()
+        .oneshot(as_alice(native_request(session, second_task)))
+        .await
+        .unwrap();
+    let second: Vec<Event> = sse_data(&body(response).await)
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+    let mut observed = Vec::new();
+    let mut last = first.last().unwrap().log_position;
+    loop {
+        let event = next_native_sse_event(&mut stream, &mut buffer).await;
+        assert_eq!(event.log_position, last + 1);
+        last = event.log_position;
+        if event.turn_id == Some(second_task) {
+            observed.push(event);
+        }
+        if last == second.last().unwrap().log_position {
+            break;
+        }
+    }
+    assert_eq!(observed, second);
+    drop(stream);
+
+    let request = Request::get(&path)
+        .header("last-event-id", (last - 1).to_string())
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(as_alice(request)).await.unwrap();
+    let mut stream = response.into_body().into_data_stream();
+    let event = next_native_sse_event(&mut stream, &mut String::new()).await;
+    assert_eq!(event, *second.last().unwrap());
+    assert_eq!(model.0.lock().unwrap().len(), 2);
+}

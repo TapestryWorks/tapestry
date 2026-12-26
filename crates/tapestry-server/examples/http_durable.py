@@ -122,6 +122,17 @@ def main():
                     break
             assert replayed == events, replayed
             print("Native replay after process restart: identical turn events")
+            cursor = events[-1]["log_position"] - 1
+            with urlopen(Request(base + native_path + "/stream?after=0",
+                                 headers={"Last-Event-ID": str(cursor)}), timeout=10) as response:
+                assert response.headers.get_content_type() == "text/event-stream"
+                for line in response:
+                    if line.startswith(b"data:"):
+                        assert json.loads(line[5:]) == events[-1], line
+                        break
+                else:
+                    raise RuntimeError("missing SSE replay event")
+            print("Native SSE reconnect after restart: terminal event replayed")
             restored = request(base, task_path, headers=A2A)
             assert restored["id"] == task["id"]
             assert restored["contextId"] == task["contextId"]
