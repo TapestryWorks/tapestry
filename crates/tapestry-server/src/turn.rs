@@ -129,14 +129,18 @@ impl ServerState {
         Ok(())
     }
 
+    pub(crate) fn native_namespace(&self, principal: Option<String>) -> Result<String, ApiError> {
+        serde_json::to_string(&("native", &self.agent_id, principal))
+            .map_err(|_| ApiError::internal())
+    }
+
     pub(crate) async fn start_native(
         &self,
         command: Command,
         session_id: Option<SessionId>,
         principal: Option<String>,
     ) -> Result<Turn, ApiError> {
-        let namespace = serde_json::to_string(&("native", &self.agent_id, principal))
-            .map_err(|_| ApiError::internal())?;
+        let namespace = self.native_namespace(principal)?;
         self.start_request(
             command,
             session_id,

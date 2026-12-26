@@ -32,6 +32,11 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      - name: Native and durable HTTP example
+        run: |
+          cargo build -p tapestry-server
+          python3 crates/tapestry-server/examples/http_durable.py target/debug/tapestry-server
+
   sandbox-linux:
     runs-on: ubuntu-latest
     steps:

@@ -1128,3 +1128,129 @@ fn durable_a2a_restart_preserves_id_and_never_repeats_tools() {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
+
+#[tokio::test]
+async fn native_event_pages_replay_without_model_calls_and_isolate_principals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replay.sqlite");
+    let model = Arc::new(RecordingModel::default());
+    let engine = AgentEngine::builder(model.clone()).build().await.unwrap();
+    let session = SessionId::new();
+    let task = TurnId::new();
+    let store = Arc::new(tapestry_core::SqliteEventStore::open(&path).await.unwrap());
+    let app = router_with_agent_store(native_config(), engine.clone(), store, "parent", true);
+    let mut request = native_request(session, task);
+    request
+        .extensions_mut()
+        .insert(NativeSessionPrincipal("alice".into()));
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let stream = body(response).await;
+    let original: Vec<Event> = sse_data(&stream)
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+    drop(app);
+
+    let store = Arc::new(tapestry_core::SqliteEventStore::open(&path).await.unwrap());
+    let app = router_with_agent_store(native_config(), engine, store, "parent", true);
+    let route = format!("/sessions/{session}/events");
+    let request = |uri: &str, principal: Option<&str>| {
+        let mut request = Request::get(uri).body(Body::empty()).unwrap();
+        if let Some(owner) = principal {
+            request
+                .extensions_mut()
+                .insert(NativeSessionPrincipal(owner.into()));
+        }
+        request
+    };
+    for (principal, status) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some("bob"), StatusCode::NOT_FOUND),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(&route, principal))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+    for suffix in ["?limit=0", "?limit=201", "?after=999999"] {
+        let response = app
+            .clone()
+            .oneshot(request(&format!("{route}{suffix}"), Some("alice")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let mut cursor = 0;
+    let mut replayed = Vec::<Event>::new();
+    loop {
+        let uri = format!("{route}?after={cursor}&limit=2");
+        let response = app
+            .clone()
+            .oneshot(request(&uri, Some("alice")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let page = json_response(response).await;
+        let events: Vec<Event> = serde_json::from_value(page["events"].clone()).unwrap();
+        assert!(events.len() <= 2);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.log_position)
+                .collect::<Vec<_>>(),
+            ((cursor + 1)..=(cursor + events.len() as u64)).collect::<Vec<_>>()
+        );
+        cursor = page["next_after"].as_u64().unwrap();
+        replayed.extend(events);
+        if !page["has_more"].as_bool().unwrap() {
+            assert_eq!(cursor, page["head"].as_u64().unwrap());
+            break;
+        }
+    }
+    assert_eq!(
+        replayed
+            .into_iter()
+            .filter(|event| event.turn_id == Some(task))
+            .collect::<Vec<_>>(),
+        original
+    );
+    let response = app
+        .oneshot(request(&format!("{route}?after={cursor}"), Some("alice")))
+        .await
+        .unwrap();
+    let page = json_response(response).await;
+    assert_eq!(page["events"], json!([]));
+    assert_eq!(page["next_after"], cursor);
+    assert_eq!(page["has_more"], false);
+    assert_eq!(model.0.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn native_event_replay_redacts_failures_and_requires_msg_protocol() {
+    let native = with_model(vec![Protocol::Msg], Arc::new(FailingModel)).await;
+    let session = SessionId::new();
+    let response = native
+        .clone()
+        .oneshot(native_request(session, TurnId::new()))
+        .await
+        .unwrap();
+    body(response).await;
+    let path = format!("/sessions/{session}/events");
+    let response = native
+        .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = body(response).await;
+    assert!(!response.contains(PRIVATE_PROVIDER_ERROR));
+    assert!(response.contains("agent turn failed"));
+    let response = app(vec![Protocol::A2a])
+        .await
+        .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
