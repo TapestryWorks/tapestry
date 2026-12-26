@@ -35,6 +35,9 @@ jobs:
       - name: SQLite task admission example
         run: cargo run -p tapestry-server --example sqlite_task_admission
 
+      - name: Task coordinator example
+        run: cargo run -p tapestry-server --example task_coordinator
+
       - name: Test
         run: cargo test --workspace
 
