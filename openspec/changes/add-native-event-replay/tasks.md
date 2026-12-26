@@ -2,5 +2,7 @@
 - [x] Define read-only paging contract and share namespace construction.
 - [x] Implement endpoint, bounded page and redaction.
 - [x] Add cursor, isolation, restart and error regression tests and executable HTTP example.
-- [ ] Verify formatting, strict Clippy, workspace tests and HTTP example in CI.
-- [ ] Review changes and track live SSE reconnect separately under #25.
+- [x] Verify paging formatting, strict Clippy, workspace tests and HTTP example in CI (#31).
+- [x] Implement live SSE catch-up/follow with event IDs and Last-Event-ID.
+- [x] Add reconnect, namespace isolation, live append regression and restart example.
+- [ ] Verify live stream changes in required CI; close #25 after review.

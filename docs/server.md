@@ -21,6 +21,7 @@ Expected output:
 Native SSE: turn_complete
 A2A SSE: TASK_STATE_COMPLETED
 Native replay after process restart: identical turn events
+Native SSE reconnect after restart: terminal event replayed
 A2A after process restart: Echo: durable demo (same task ID and artifacts)
 ```
 
@@ -101,8 +102,15 @@ returns 404. With trusted authentication required, missing principal is
 401. Error messages are sanitized and responses are marked no-store.
 
 The endpoint is read-only and does not restart execution or claim a task
-will recover after a process crash. This first reconnect API is paged
-polling, not a continuous SSE replay endpoint.
+will recover after a process crash. The page endpoint is bounded polling. For a live session stream, connect to
+`GET /sessions/{session_id}/events/stream?after=POSITION` instead. Each frame
+carries an SSE id equal to the committed event log position. On reconnect,
+`Last-Event-ID` overrides the query cursor (the browser reuses the original
+URL). The stream replays committed events then follows new appends, including
+subsequent turns. Close the observer when done; it never cancels or starts
+execution. Unknown sessions or out-of-range cursors fail as on the page API.
+The current event stores retain their append-only logs; no pruning or cursor
+expiration policy is introduced here.
 
 ## Task lifecycle policy (development foundation)
 

@@ -152,7 +152,11 @@ fn build_router(state: ServerState) -> Router {
     if state.config.protocols.contains(&Protocol::Msg) {
         app = app
             .route("/msg", post(native_msg))
-            .route("/sessions/{session_id}/events", get(replay::native_events));
+            .route("/sessions/{session_id}/events", get(replay::native_events))
+            .route(
+                "/sessions/{session_id}/events/stream",
+                get(replay::native_event_stream),
+            );
     }
     if state.config.protocols.contains(&Protocol::A2a) {
         app = app.merge(a2a::routes());

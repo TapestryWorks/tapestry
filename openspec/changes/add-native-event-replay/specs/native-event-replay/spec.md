@@ -17,3 +17,11 @@ Replay SHALL use the same trusted agent/principal namespace as submission, requi
 #### Scenario: Cross-principal access
 - **WHEN** another principal requests an existing session ID
 - **THEN** it receives 404 without session events; missing required identity receives 401
+
+### Requirement: Live native event reconnect
+The native server SHALL provide a read-only SSE session stream after an exclusive committed event position. Each data frame SHALL carry its log position as SSE id. Last-Event-ID overrides the initial query cursor. The stream SHALL follow appends after replay without gaps or duplicate positions and SHALL NOT start or cancel a turn.
+
+#### Scenario: Reconnect and follow another turn
+- **WHEN** an authorized client opens the stream with a previously processed cursor
+- **THEN** it receives subsequent committed events in position order, including newly appended events, without dispatching a turn
+- **AND** closing the observer does not affect execution
