@@ -1,11 +1,12 @@
 ## Planning
 - [x] Document current execution and persistence boundaries, lifecycle, compatibility and recovery contract.
-- [ ] Review storage API, exact request/config fingerprint representation and migration plan.
+- [ ] Review canonical resolved-request/config fingerprint schema and SQLite migration plan.
 
 ## Implementation
 - [x] Implement protocol-neutral pure lifecycle transition policy and regression tests.
-- [ ] Implement TaskKey, admission types, lifecycle persistence and store port.
-- [ ] Implement in-memory store and deterministic concurrency/state-machine tests.
+- [x] Implement TaskKey, admission types, scoped fingerprint helper, async store port and revision CAS.
+- [x] Implement in-memory store and deterministic concurrency/state-machine tests.
+- [ ] Wire trusted resolved request canonicalization and durable lifecycle persistence.
 - [ ] Adapt A2A coordinator without changing wire behavior; add parity tests.
 - [ ] Add SQLite versioned migration, admission CAS and witness/recovery tests.
 - [ ] Add native durable task admission/status/cancel/subscription; leave legacy POST /msg compatible.

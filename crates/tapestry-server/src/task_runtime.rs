@@ -5,6 +5,12 @@
 //! evidence and persist the accepted transition atomically before publishing
 //! it. Existing native and A2A routes do not use this contract yet.
 
+mod admission;
+
+pub use admission::{
+    AdmissionResult, InMemoryTaskAdmissionStore, TaskAdmission, TaskAdmissionStore, TaskFingerprint,
+    TaskKey, TaskRecord, TaskStoreError,
+};
 use serde::{Deserialize, Serialize};
 
 /// Durable control-plane phase; cancellation intent is deliberately nonterminal.
