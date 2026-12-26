@@ -79,3 +79,18 @@ server has stopped and you no longer need its data.
   `durable_router` with `require_principal` and trusted authentication
   middleware supplying `A2aTaskPrincipal`. The older embedded in-memory
   routers do not provide durable task recovery.
+
+## Task lifecycle policy (development foundation)
+
+The protocol-neutral lifecycle transition policy is available as
+`tapestry_server::TaskPhase` and `TaskSignal`. It is a pure rule, not a
+persistent task manager. Existing native and A2A execution routes retain their
+current behavior. The coordinator must verify evidence and persist transitions
+before exposing them.
+
+```sh
+cargo run -p tapestry-server --example task_lifecycle
+```
+
+Expected: cancel requested; verified completion wins (Completed); unknown
+effect requires reconciliation and cannot be restarted (ReconciliationRequired).

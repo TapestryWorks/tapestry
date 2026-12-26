@@ -29,6 +29,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Task lifecycle example
+        run: cargo run -p tapestry-server --example task_lifecycle
+
       - name: Test
         run: cargo test --workspace
 
