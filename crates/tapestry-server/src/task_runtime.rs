@@ -153,7 +153,10 @@ mod tests {
                 }
             }
             let json = serde_json::to_string(&phase).unwrap();
-            assert_eq!(serde_json::from_str::<super::TaskPhase>(&json).unwrap(), phase);
+            assert_eq!(
+                serde_json::from_str::<super::TaskPhase>(&json).unwrap(),
+                phase
+            );
         }
     }
 }
